@@ -31,13 +31,24 @@ jobs:
             BIN="./build/Release/igdc.exe"
           fi
 
-          # Test 1: Structured text / README
-          $BIN b README.md || $BIN b CMakeLists.txt
-
-          # Test 2: Generated binary pattern (64 KB)
+          # Test 1: Generic Binary (64 KB)
           python3 -c "import os; open('test_bin.dat', 'wb').write(os.urandom(65536))"
           $BIN b test_bin.dat
 
-          # Test 3: Highly compressible database-like repeating records (256 KB)
-          python3 -c "open('test_db.dat', 'wb').write(b'ID=0001|USER=BRIAN|TARGET=DISNEYLAND\n' * 7000)"
-          $BIN b test_db.dat
+          # Test 2: Database Columnar + Delta Mode (256 KB fixed-stride records)
+          python3 -c "open('test_db.dat', 'wb').write(b'ID=0001|USER=BRIAN|GO=DISNEY!\n' * 8192)"
+          $BIN b test_db.dat --db
+
+          # Test 3: 4K Video Frame Tile Mode (RGB24 smooth gradient + edges, 512x256x3 = 384 KB)
+          python3 -c "
+          w, h = 512, 256
+          buf = bytearray(w * h * 3)
+          for y in range(h):
+              for x in range(w):
+                  i = (y * w + x) * 3
+                  buf[i] = (x + y) & 255
+                  buf[i+1] = (x * 2 + y) & 255
+                  buf[i+2] = (y * 3) & 255
+          open('test_vid.rgb', 'wb').write(buf)
+          "
+          $BIN b test_vid.rgb --video4k
