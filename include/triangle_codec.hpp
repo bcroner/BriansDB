@@ -30,6 +30,11 @@ namespace detail {
 
 struct Vec2 { float x, y; };
 
+struct AABB2D {
+    uint32_t x0, x1, y0, y1;
+    bool valid;
+};
+
 inline void get_world_vertices(const RightTriangle45& tri, Vec2 out[3]) {
     constexpr Vec2 local[3] = {
         {-0.3333333f, -0.3333333f},
@@ -42,6 +47,28 @@ inline void get_world_vertices(const RightTriangle45& tri, Vec2 out[3]) {
         out[i].x = tri.tx + (local[i].x * c - local[i].y * s);
         out[i].y = tri.ty + (local[i].x * s + local[i].y * c);
     }
+}
+
+inline AABB2D compute_aabb_2d(const Vec2 v[3], uint32_t w, uint32_t h) {
+    const float min_nx = std::min({v[0].x, v[1].x, v[2].x});
+    const float max_nx = std::max({v[0].x, v[1].x, v[2].x});
+    const float min_ny = std::min({v[0].y, v[1].y, v[2].y});
+    const float max_ny = std::max({v[0].y, v[1].y, v[2].y});
+
+    if (max_nx < -1.0f || min_nx > 1.0f || max_ny < -1.0f || min_ny > 1.0f) {
+        return {0, 0, 0, 0, false};
+    }
+
+    const float hw = 0.5f * float(w);
+    const float hh = 0.5f * float(h);
+
+    const int ix0 = std::max(0, int(std::floor((min_nx + 1.0f) * hw)));
+    const int ix1 = std::min(int(w) - 1, int(std::ceil((max_nx + 1.0f) * hw)));
+    const int iy0 = std::max(0, int(std::floor((min_ny + 1.0f) * hh)));
+    const int iy1 = std::min(int(h) - 1, int(std::ceil((max_ny + 1.0f) * hh)));
+
+    if (ix0 > ix1 || iy0 > iy1) return {0, 0, 0, 0, false};
+    return {uint32_t(ix0), uint32_t(ix1), uint32_t(iy0), uint32_t(iy1), true};
 }
 
 inline float edge_fn(const Vec2& a, const Vec2& b, float px, float py) {
@@ -87,11 +114,13 @@ inline TriangleImageArchive encode_lossy_triangles(std::span<const uint8_t> rgb,
                     RightTriangle45 cand{tx, ty, ang, scale, 0, 0, 0, 0, 0};
                     detail::Vec2 v[3];
                     detail::get_world_vertices(cand, v);
+                    const auto box = detail::compute_aabb_2d(v, width, height);
+                    if (!box.valid) continue;
 
                     uint64_t sr = 0, sg = 0, sb = 0, cnt = 0;
-                    for (uint32_t y = 0; y < height; ++y) {
+                    for (uint32_t y = box.y0; y <= box.y1; ++y) {
                         const float ny = float(y) * inv_hh - 1.0f;
-                        for (uint32_t x = 0; x < width; ++x) {
+                        for (uint32_t x = box.x0; x <= box.x1; ++x) {
                             const float nx = float(x) * inv_hw - 1.0f;
                             if (detail::point_in_triangle(v, nx, ny)) {
                                 const size_t i = (size_t(y) * width + x) * 3;
@@ -106,9 +135,9 @@ inline TriangleImageArchive encode_lossy_triangles(std::span<const uint8_t> rgb,
                     cand.b = uint8_t(sb / cnt);
 
                     int64_t gain = 0;
-                    for (uint32_t y = 0; y < height; ++y) {
+                    for (uint32_t y = box.y0; y <= box.y1; ++y) {
                         const float ny = float(y) * inv_hh - 1.0f;
-                        for (uint32_t x = 0; x < width; ++x) {
+                        for (uint32_t x = box.x0; x <= box.x1; ++x) {
                             const float nx = float(x) * inv_hw - 1.0f;
                             if (detail::point_in_triangle(v, nx, ny)) {
                                 const size_t i = (size_t(y) * width + x) * 3;
@@ -128,9 +157,10 @@ inline TriangleImageArchive encode_lossy_triangles(std::span<const uint8_t> rgb,
                 if (best_gain > 0) {
                     detail::Vec2 v[3];
                     detail::get_world_vertices(best, v);
-                    for (uint32_t y = 0; y < height; ++y) {
+                    const auto box = detail::compute_aabb_2d(v, width, height);
+                    for (uint32_t y = box.y0; y <= box.y1; ++y) {
                         const float ny = float(y) * inv_hh - 1.0f;
-                        for (uint32_t x = 0; x < width; ++x) {
+                        for (uint32_t x = box.x0; x <= box.x1; ++x) {
                             const float nx = float(x) * inv_hw - 1.0f;
                             if (detail::point_in_triangle(v, nx, ny)) {
                                 const size_t i = (size_t(y) * width + x) * 3;
@@ -158,9 +188,12 @@ inline std::vector<uint8_t> render_lossy_triangles(const TriangleImageArchive& a
         if (frame < tri.start_frame || frame > tri.end_frame) continue;
         detail::Vec2 v[3];
         detail::get_world_vertices(tri, v);
-        for (uint32_t y = 0; y < h; ++y) {
+        const auto box = detail::compute_aabb_2d(v, w, h);
+        if (!box.valid) continue;
+
+        for (uint32_t y = box.y0; y <= box.y1; ++y) {
             const float ny = float(y) * inv_hh - 1.0f;
-            for (uint32_t x = 0; x < w; ++x) {
+            for (uint32_t x = box.x0; x <= box.x1; ++x) {
                 const float nx = float(x) * inv_hw - 1.0f;
                 if (detail::point_in_triangle(v, nx, ny)) {
                     const size_t i = (size_t(y) * w + x) * 3;
