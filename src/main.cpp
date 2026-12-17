@@ -1,4 +1,5 @@
 #include "igdc.hpp"
+#include "media_db.hpp"
 #include <chrono>
 #include <cstring>
 #include <fstream>
@@ -14,9 +15,7 @@ std::vector<uint8_t> read_file(const std::string& path) {
     auto size = file.tellg();
     file.seekg(0, std::ios::beg);
     std::vector<uint8_t> buffer(static_cast<size_t>(size));
-    if (size > 0) {
-        file.read(reinterpret_cast<char*>(buffer.data()), size);
-    }
+    if (size > 0) file.read(reinterpret_cast<char*>(buffer.data()), size);
     return buffer;
 }
 
@@ -42,22 +41,70 @@ const char* stream_type_name(igdc::StreamType type) {
     }
 }
 
+int run_media_demo() {
+    igdc::MultimodalDB db;
+
+    // 1. 2D Image (32x32 RGB) -> SparseBitTables + 45-45-90 Triangle Index
+    std::vector<uint8_t> img(32 * 32 * 3, 60);
+    auto id_img = db.insert("disneyland_castle_2d", igdc::MediaKind::Image2D, {32, 32, 1, 1, 3}, img, 15.0f);
+
+    // 2. 2D Video (16x16 RGB, 6 frames) -> Lossless YUV I-Frame + S-Frames GOP
+    std::vector<uint8_t> vid(16 * 16 * 6 * 3, 100);
+    vid[16 * 16 * 3 + 10] = 220; // Single changed pixel on frame 1 (captured by S-Frame)
+    auto id_vid = db.insert("parade_video_gop", igdc::MediaKind::Video2D, {16, 16, 1, 6, 3}, vid, 15.0f);
+
+    // 3. 3D Volume (8x8x8 RGBA) -> Regular 4-Point Tetrahedron Index
+    std::vector<uint8_t> vol3d(8 * 8 * 8 * 4, 180);
+    auto id_3d = db.insert("matterhorn_3d", igdc::MediaKind::Scene3D, {8, 8, 8, 1, 4}, vol3d, 20.0f);
+
+    // 4. 4D Sequence (8x8x8x2 RGBA) -> 4D Regular Tetrahedron Index
+    std::vector<uint8_t> vol4d(8 * 8 * 8 * 2 * 4, 90);
+    auto id_4d = db.insert("fireworks_4d", igdc::MediaKind::Scene4D, {8, 8, 8, 2, 4}, vol4d, 20.0f);
+
+    // Geometric similarity search on 3D/4D regular tetrahedra
+    igdc::SearchQuery q;
+    q.filter_kind = true;
+    q.kind = igdc::MediaKind::Scene4D;
+    q.use_geometric_search = true;
+    q.query_3d4d = db.get_record(3).index_3d4d;
+    auto hits = db.search(q);
+
+    // Extract 2D/Video/3D/4D clips
+    auto clip_img = db.extract_clip_igdc(id_img, {4, 20, 4, 20, 0, 1, 0, 1});
+    auto clip_vid = db.extract_clip_igdc(id_vid, {0, 8, 0, 8, 0, 1, 0, 4});
+    auto clip_3d  = db.extract_clip_igdc(id_3d,  {1, 5, 1, 5, 1, 5, 0, 1});
+    auto clip_4d  = db.extract_clip_igdc(id_4d,  {2, 6, 2, 6, 2, 6, 0, 2});
+
+    std::cout << "BriansDB Records: " << db.size()
+              << " | 4D Top Hit: " << hits.front().label << " (score=" << hits.front().score << ")\n"
+              << "2D Triangles: " << db.get_record(0).index_2d.triangles.size()
+              << " | 4D Tetras: " << db.get_record(3).index_3d4d.tetras.size()
+              << " | Video GOP Bytes: " << db.get_record(1).lossless_video_gop.size() << "\n"
+              << "Clips -> Img: " << clip_img.size() << "B | Vid: " << clip_vid.size()
+              << "B | 3D: " << clip_3d.size() << "B | 4D: " << clip_4d.size() << "B\n";
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
+    if (argc >= 2 && std::string_view(argv[1]) == "demo-media") {
+        return run_media_demo();
+    }
     if (argc < 3) {
         std::cout << "IGDC - I'm Going To Disneyland Compression (BriansDB)\n"
                   << "Usage:\n"
                   << "  igdc c <input_file> <output.igdc> [--db|--video4k|--enwik]\n"
                   << "  igdc d <input.igdc> <output_file>\n"
-                  << "  igdc b <input_file> [--db|--video4k|--enwik]\n";
+                  << "  igdc b <input_file> [--db|--video4k|--enwik]\n"
+                  << "  igdc demo-media\n";
         return 1;
     }
 
     const std::string mode = argv[1];
     try {
         if (mode == "c") {
-            if (argc < 4) throw std::runtime_error("Missing output path for compress mode");
+            if (argc < 4) throw std::runtime_error("Missing output path");
             igdc::StreamType type = (argc >= 5) ? parse_stream_type(argv[4]) : igdc::StreamType::GenericBinary;
             auto input = read_file(argv[2]);
             auto compressed = igdc::compress(input, type);
@@ -65,7 +112,7 @@ int main(int argc, char* argv[]) {
             std::cout << "[" << stream_type_name(type) << "] Compressed "
                       << input.size() << " -> " << compressed.size() << " bytes\n";
         } else if (mode == "d") {
-            if (argc < 4) throw std::runtime_error("Missing output path for decompress mode");
+            if (argc < 4) throw std::runtime_error("Missing output path");
             auto archive = read_file(argv[2]);
             auto restored = igdc::decompress(archive);
             write_file(argv[3], restored);
@@ -73,7 +120,6 @@ int main(int argc, char* argv[]) {
         } else if (mode == "b") {
             igdc::StreamType type = (argc >= 4) ? parse_stream_type(argv[3]) : igdc::StreamType::GenericBinary;
             auto input = read_file(argv[2]);
-
             auto t0 = std::chrono::high_resolution_clock::now();
             auto compressed = igdc::compress(input, type);
             auto t1 = std::chrono::high_resolution_clock::now();
@@ -82,7 +128,6 @@ int main(int argc, char* argv[]) {
 
             bool lossless = (input.size() == restored.size()) &&
                             (std::memcmp(input.data(), restored.data(), input.size()) == 0);
-
             double comp_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
             double decomp_ms = std::chrono::duration<double, std::milli>(t2 - t1).count();
             double ratio = input.empty() ? 1.0 : static_cast<double>(input.size()) / compressed.size();
