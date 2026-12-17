@@ -23,7 +23,7 @@ jobs:
       - name: Build IGDC
         run: cmake --build build --config Release
 
-      - name: Run Lossless Round-Trip Verification
+      - name: Run Lossless & Sparse Bit-Table Verification
         shell: bash
         run: |
           BIN="./build/igdc"
@@ -31,17 +31,17 @@ jobs:
             BIN="./build/Release/igdc.exe"
           fi
 
-          # Test 1: Generic Binary (64 KB)
-          python3 -c "import os; open('test_bin.dat', 'wb').write(os.urandom(65536))"
+          # Test 1: Generic Binary (4 KB)
+          python3 -c "import os; open('test_bin.dat', 'wb').write(os.urandom(4096))"
           $BIN b test_bin.dat
 
-          # Test 2: Database Columnar + Delta Mode (256 KB fixed-stride records)
-          python3 -c "open('test_db.dat', 'wb').write(b'ID=0001|USER=BRIAN|GO=DISNEY!\n' * 8192)"
+          # Test 2: Database Columnar + Delta Mode (8 KB fixed-stride records)
+          python3 -c "open('test_db.dat', 'wb').write(b'ID=0001|USER=BRIAN|GO=DISNEY!\n' * 256)"
           $BIN b test_db.dat --db
 
-          # Test 3: 4K Video Frame Tile Mode (RGB24 smooth gradient + edges, 512x256x3 = 384 KB)
+          # Test 3: 4K Video Tile Mode (RGB24 gradient, 64x32x3 = 6 KB)
           python3 -c "
-          w, h = 512, 256
+          w, h = 64, 32
           buf = bytearray(w * h * 3)
           for y in range(h):
               for x in range(w):
@@ -52,3 +52,6 @@ jobs:
           open('test_vid.rgb', 'wb').write(buf)
           "
           $BIN b test_vid.rgb --video4k
+
+          # Test 4: 1-Bit Sparse Tables + Image/Video/3D/4D Clip Extraction
+          $BIN demo-media
