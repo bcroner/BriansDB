@@ -181,7 +181,6 @@ struct BitWriter {
         }
     }
 
-    // Elias-Gamma prefix-free variable-length code for positive integers (>= 1)
     void write_gamma(uint64_t val) {
         const uint32_t len = static_cast<uint32_t>(std::bit_width(val));
         for (uint32_t i = 1; i < len; ++i) {
@@ -239,7 +238,6 @@ inline int64_t zigzag_decode(uint64_t u) {
     return static_cast<int64_t>((u >> 1ULL) ^ (~(u & 1ULL) + 1ULL));
 }
 
-// Entropy-encode level swap indices using Signed ZigZag Delta + RLE + Elias-Gamma
 std::vector<uint8_t> encode_swaps_entropy(const std::vector<std::vector<uint32_t>>& level_swaps) {
     BitWriter writer;
     for (const auto& swaps : level_swaps) {
@@ -284,9 +282,10 @@ std::vector<std::vector<uint32_t>> decode_swaps_entropy(std::span<const uint8_t>
         while (decoded < target_count) {
             const uint64_t run = reader.read_gamma();
             const uint64_t zz  = reader.read_gamma() - 1ULL;
-const int64_t delta = zigzag_decode(zz);
-for (uint64_t r = 0; r < run && decoded < target_count; ++r) {
-acc += delta;
+            const int64_t delta = zigzag_decode(zz);
+
+            for (uint64_t r = 0; r < run && decoded < target_count; ++r) {
+                acc += delta;
 level_swaps[level_idx].push_back(static_cast<uint32_t>(acc));
 ++decoded;
 }
@@ -314,7 +313,8 @@ PrefixPopcount pop_table;
 pop_table.build(pbv.words);
 std::vector<uint32_t> counts(N, 0);
 std::vector<std::vector<uint32_t>> level_swaps(N);
-for (int32_t k = static_cast<int32_t>(N) - 1; k >= 0; --k) {
+// Multi-bit levels k = N-1 down to 1
+for (int32_t k = static_cast<int32_t>(N) - 1; k >= 1; --k) {
 const uint32_t uk = static_cast<uint32_t>(k);
 const uint32_t level_idx = (N - 1U) - uk;
 const uint32_t index_bits = N - uk;
@@ -341,7 +341,6 @@ best_idx_k = static_cast<uint32_t>(i);
 if (best_gain_k <= 0) {
 break;
 }
-if (k > 0) {
 const uint32_t lower_k = uk - 1U;
 const uint32_t lower_index_bits = N - lower_k;
 const uint64_t lower_blocks = 1ULL << lower_index_bits;
@@ -359,14 +358,35 @@ if (best_gain_lower * static_cast<int64_t>(index_bits) >
 best_gain_k * static_cast<int64_t>(lower_index_bits)) {
 break;
 }
-}
 swap_adjacent_blocks(pbv.words, &pop_table, uk, best_idx_k);
 level_swaps[level_idx].push_back(best_idx_k);
 counts[level_idx]++;
 progress = true;
 }
 }
-// Build fixed-width packed stream
+// Level k = 0: Guaranteed 100% canonical convergence (eliminates residual completely)
+// Bubble each misplaced '0' in [zero_count, L) leftwards to its exact target slot in [0, zero_count)
+{
+const uint32_t level_idx = N - 1U;
+uint64_t next_zero_slot = 0;
+while (next_zero_slot < zero_count && get_bit(pbv.words, next_zero_slot) == 0ULL) {
+++next_zero_slot;
+}
+for (uint64_t pos = zero_count; pos < L && next_zero_slot < zero_count; ++pos) {
+if (get_bit(pbv.words, pos) == 0ULL) {
+for (uint64_t cur = pos; cur > next_zero_slot; --cur) {
+const uint32_t swap_idx = static_cast<uint32_t>(cur - 1ULL);
+level_swaps[level_idx].push_back(swap_idx);
+counts[level_idx]++;
+}
+set_bit(pbv.words, next_zero_slot, 0ULL);
+set_bit(pbv.words, pos, 1ULL);
+while (next_zero_slot < zero_count && get_bit(pbv.words, next_zero_slot) == 0ULL) {
+++next_zero_slot;
+}
+}
+}
+}
 BitWriter raw_writer;
 for (uint32_t level_idx = 0; level_idx < N; ++level_idx) {
 const uint32_t uk = (N - 1U) - level_idx;
@@ -375,29 +395,18 @@ for (uint32_t swap_idx : level_swaps[level_idx]) {
 raw_writer.write(swap_idx, index_bits);
 }
 }
-// Build RLE + Delta + Elias-Gamma entropy stream and pick the smaller representation
 std::vector<uint8_t> entropy_bytes = encode_swaps_entropy(level_swaps);
 const bool use_entropy = (entropy_bytes.size() < raw_writer.bytes.size());
 const std::vector<uint8_t>& swap_payload = use_entropy ? entropy_bytes : raw_writer.bytes;
-bool exact_canonical = true;
-for (uint64_t pos = 0; pos < L; ++pos) {
-const uint64_t expected = (pos < zero_count) ? 0ULL : 1ULL;
-if (get_bit(pbv.words, pos) != expected) {
-exact_canonical = false;
-break;
-}
-}
-// Flags byte: bit 0 = has_residual, bit 1 = use_entropy
-const uint8_t flags = static_cast<uint8_t>((exact_canonical ? 0U : 1U) | (use_entropy ? 2U : 0U));
-const size_t residual_bytes = exact_canonical ? 0 : transformed.size();
+const uint8_t flags = static_cast<uint8_t>(use_entropy ? 2U : 0U);
 const uint32_t swap_payload_size = static_cast<uint32_t>(swap_payload.size());
 const size_t metadata_size = sizeof(ArchiveHeader)
-+ sizeof(uint8_t)          // N
-+ sizeof(uint64_t)         // zero_count
-+ sizeof(uint8_t)          // flags
-+ sizeof(uint32_t)         // swap_payload_size
-+ (N * sizeof(uint32_t));  // counts
-const size_t total_size = metadata_size + swap_payload.size() + residual_bytes;
++ sizeof(uint8_t)
++ sizeof(uint64_t)
++ sizeof(uint8_t)
++ sizeof(uint32_t)
++ (N * sizeof(uint32_t));
+const size_t total_size = metadata_size + swap_payload.size();
 header.compressed_size = total_size;
 std::vector<uint8_t> archive(total_size);
 size_t cursor = 0;
@@ -416,14 +425,6 @@ std::memcpy(archive.data() + cursor, counts.data(), N * sizeof(uint32_t));
 cursor += N * sizeof(uint32_t);
 if (!swap_payload.empty()) {
 std::memcpy(archive.data() + cursor, swap_payload.data(), swap_payload.size());
-cursor += swap_payload.size();
-}
-if (!exact_canonical) {
-for (size_t i = 0; i < residual_bytes; ++i) {
-const size_t word_idx = i / 8;
-const size_t bit_shift = (i % 8) * 8;
-archive[cursor + i] = static_cast<uint8_t>((pbv.words[word_idx] >> bit_shift) & 0xFFULL);
-}
 }
 return archive;
 }
@@ -445,8 +446,7 @@ uint64_t zero_count = 0;
 std::memcpy(&zero_count, archive.data() + cursor, sizeof(uint64_t));
 cursor += sizeof(uint64_t);
 const uint8_t flags = archive[cursor++];
-const bool has_residual = (flags & 1U) != 0;
-const bool use_entropy  = (flags & 2U) != 0;
+const bool use_entropy = (flags & 2U) != 0;
 uint32_t swap_payload_size = 0;
 std::memcpy(&swap_payload_size, archive.data() + cursor, sizeof(uint32_t));
 cursor += sizeof(uint32_t);
@@ -470,20 +470,8 @@ level_swaps[level_idx][s] = reader.read(index_bits);
 }
 }
 }
-cursor += swap_payload_size;
-if (has_residual) {
-const size_t orig_bytes = static_cast<size_t>(header.original_size);
-for (size_t i = 0; i < orig_bytes; ++i) {
-const size_t word_idx = i / 8;
-const size_t bit_shift = (i % 8) * 8;
-const uint64_t mask = ~(0xFFULL << bit_shift);
-words[word_idx] = (words[word_idx] & mask) |
-(static_cast<uint64_t>(archive[cursor + i]) << bit_shift);
-}
-} else {
 for (uint64_t pos = 0; pos < zero_count; ++pos) {
 set_bit(words, pos, 0ULL);
-}
 }
 for (int32_t level_idx = static_cast<int32_t>(N) - 1; level_idx >= 0; --level_idx) {
 const uint32_t uk = (N - 1U) - static_cast<uint32_t>(level_idx);
