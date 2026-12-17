@@ -22,10 +22,54 @@ inline void set_bit(std::vector<uint64_t>& words, uint64_t idx, uint64_t val) {
     words[w] = (words[w] & ~(1ULL << b)) | ((val & 1ULL) << b);
 }
 
-void swap_adjacent_blocks(std::vector<uint64_t>& words, uint32_t k, uint32_t block_idx) {
+// Prefix-sum popcount table for O(1) bit-range queries
+struct PrefixPopcount {
+    std::vector<uint64_t> prefix; // prefix[w] = total 1-bits in words[0 .. w-1]
+
+    void build(const std::vector<uint64_t>& words) {
+        prefix.resize(words.size() + 1);
+        prefix[0] = 0;
+        for (size_t i = 0; i < words.size(); ++i) {
+            prefix[i + 1] = prefix[i] + static_cast<uint64_t>(std::popcount(words[i]));
+        }
+    }
+
+    // Incrementally update prefix sums across modified word range [word_start, word_end)
+    void update_range(const std::vector<uint64_t>& words, size_t word_start, size_t word_end) {
+        for (size_t i = word_start; i < word_end; ++i) {
+            prefix[i + 1] = prefix[i] + static_cast<uint64_t>(std::popcount(words[i]));
+        }
+    }
+
+    // Count 1-bits in [0, bit_pos) in O(1)
+    inline uint64_t count_ones_before(const std::vector<uint64_t>& words, uint64_t bit_pos) const {
+        const size_t w = static_cast<size_t>(bit_pos >> 6);
+        const uint64_t rem = bit_pos & 63ULL;
+        uint64_t total = prefix[w];
+        if (rem > 0 && w < words.size()) {
+            const uint64_t mask = (1ULL << rem) - 1ULL;
+            total += static_cast<uint64_t>(std::popcount(words[w] & mask));
+        }
+        return total;
+    }
+
+    // Count 1-bits in [start_bit, end_bit) in O(1)
+    inline uint64_t count_ones_range(const std::vector<uint64_t>& words,
+                                     uint64_t start_bit,
+                                     uint64_t end_bit) const {
+        if (end_bit <= start_bit) return 0;
+        return count_ones_before(words, end_bit) - count_ones_before(words, start_bit);
+    }
+};
+
+void swap_adjacent_blocks(std::vector<uint64_t>& words,
+                          PrefixPopcount* pop_table,
+                          uint32_t k,
+                          uint32_t block_idx) {
     const uint64_t block_bits = 1ULL << k;
     const uint64_t start_a = static_cast<uint64_t>(block_idx) * block_bits;
     const uint64_t start_b = start_a + block_bits;
+    const uint64_t end_b   = start_b + block_bits;
 
     if (k >= 6) {
         const size_t word_count = static_cast<size_t>(block_bits >> 6);
@@ -33,6 +77,9 @@ void swap_adjacent_blocks(std::vector<uint64_t>& words, uint32_t k, uint32_t blo
         const size_t word_b = static_cast<size_t>(start_b >> 6);
         for (size_t i = 0; i < word_count; ++i) {
             std::swap(words[word_a + i], words[word_b + i]);
+        }
+        if (pop_table) {
+            pop_table->update_range(words, word_a, static_cast<size_t>(end_b >> 6));
         }
         return;
     }
@@ -45,33 +92,53 @@ void swap_adjacent_blocks(std::vector<uint64_t>& words, uint32_t k, uint32_t blo
             set_bit(words, start_b + offset, bit_a);
         }
     }
+    if (pop_table) {
+        const size_t w_start = static_cast<size_t>(start_a >> 6);
+        const size_t w_end   = static_cast<size_t>((end_b + 63ULL) >> 6);
+        pop_table->update_range(words, w_start, w_end);
+    }
 }
 
-int64_t evaluate_swap_gain(const std::vector<uint64_t>& words,
-                            uint32_t k,
-                            uint32_t block_idx,
-                            uint64_t zero_count) {
+// O(1) swap gain evaluation using prefix popcounts
+inline int64_t evaluate_swap_gain_fast(const std::vector<uint64_t>& words,
+                                       const PrefixPopcount& pop_table,
+                                       uint32_t k,
+                                       uint32_t block_idx,
+                                       uint64_t zero_count) {
     const uint64_t block_bits = 1ULL << k;
     const uint64_t start_a = static_cast<uint64_t>(block_idx) * block_bits;
     const uint64_t start_b = start_a + block_bits;
+    const uint64_t end_b   = start_b + block_bits;
 
-    int64_t gain = 0;
-    for (uint64_t offset = 0; offset < block_bits; ++offset) {
-        const uint64_t pos_a = start_a + offset;
-        const uint64_t pos_b = start_b + offset;
-        const uint64_t bit_a = get_bit(words, pos_a);
-        const uint64_t bit_b = get_bit(words, pos_b);
-
-        if (bit_a == bit_b) continue;
-
-        const uint64_t target_a = (pos_a < zero_count) ? 0ULL : 1ULL;
-        const uint64_t target_b = (pos_b < zero_count) ? 0ULL : 1ULL;
-
-        const int64_t before = (bit_a == target_a ? 1 : 0) + (bit_b == target_b ? 1 : 0);
-        const int64_t after  = (bit_b == target_a ? 1 : 0) + (bit_a == target_b ? 1 : 0);
-        gain += (after - before);
+    if (end_b <= zero_count || start_a >= zero_count) {
+        return 0;
     }
-    return gain;
+
+    const uint64_t a_zero_end = std::min(start_b, zero_count);
+    const uint64_t ones_a_in_zero_zone = pop_table.count_ones_range(words, start_a, a_zero_end);
+
+    uint64_t ones_b_in_zero_zone = 0;
+    if (start_b < zero_count) {
+        const uint64_t b_zero_end = std::min(end_b, zero_count);
+        ones_b_in_zero_zone = pop_table.count_ones_range(words, start_b, b_zero_end);
+    }
+
+    const uint64_t b_one_start = std::max(start_b, zero_count);
+    const uint64_t ones_b_in_one_zone = (end_b > b_one_start)
+        ? pop_table.count_ones_range(words, b_one_start, end_b)
+        : 0ULL;
+
+    const uint64_t a_one_start = std::max(start_a, zero_count);
+    const uint64_t ones_a_in_one_zone = (start_b > a_one_start)
+        ? pop_table.count_ones_range(words, a_one_start, start_b)
+        : 0ULL;
+
+    const int64_t delta_zero_zone = static_cast<int64_t>(ones_a_in_zero_zone)
+                                  - static_cast<int64_t>(ones_b_in_zero_zone);
+    const int64_t delta_one_zone  = static_cast<int64_t>(ones_b_in_one_zone)
+                                  - static_cast<int64_t>(ones_a_in_one_zone);
+
+    return delta_zero_zone + delta_one_zone;
 }
 
 struct BitWriter {
@@ -131,6 +198,9 @@ std::vector<uint8_t> compress(std::span<const uint8_t> input, StreamType type) {
     const uint32_t N = static_cast<uint32_t>(std::countr_zero(L));
     const uint64_t zero_count = pbv.stats.zero_count;
 
+    PrefixPopcount pop_table;
+    pop_table.build(pbv.words);
+
     std::vector<uint32_t> counts(N, 0);
     std::vector<std::vector<uint32_t>> level_swaps(N);
 
@@ -147,7 +217,8 @@ std::vector<uint8_t> compress(std::span<const uint8_t> input, StreamType type) {
             int64_t best_gain_k = 0;
             uint32_t best_idx_k = 0;
             for (uint64_t i = 0; i + 1 < num_blocks; ++i) {
-                const int64_t g = evaluate_swap_gain(pbv.words, uk, static_cast<uint32_t>(i), zero_count);
+                const int64_t g = evaluate_swap_gain_fast(
+                    pbv.words, pop_table, uk, static_cast<uint32_t>(i), zero_count);
                 if (g > best_gain_k) {
                     best_gain_k = g;
                     best_idx_k = static_cast<uint32_t>(i);
@@ -165,7 +236,8 @@ std::vector<uint8_t> compress(std::span<const uint8_t> input, StreamType type) {
 
                 int64_t best_gain_lower = 0;
                 for (uint64_t j = 0; j + 1 < lower_blocks; ++j) {
-                    const int64_t g_low = evaluate_swap_gain(pbv.words, lower_k, static_cast<uint32_t>(j), zero_count);
+                    const int64_t g_low = evaluate_swap_gain_fast(
+                        pbv.words, pop_table, lower_k, static_cast<uint32_t>(j), zero_count);
                     if (g_low > best_gain_lower) {
                         best_gain_lower = g_low;
                     }
@@ -177,7 +249,7 @@ std::vector<uint8_t> compress(std::span<const uint8_t> input, StreamType type) {
                 }
             }
 
-            swap_adjacent_blocks(pbv.words, uk, best_idx_k);
+            swap_adjacent_blocks(pbv.words, &pop_table, uk, best_idx_k);
             level_swaps[level_idx].push_back(best_idx_k);
             counts[level_idx]++;
             progress = true;
@@ -202,131 +274,110 @@ std::vector<uint8_t> compress(std::span<const uint8_t> input, StreamType type) {
         }
     }
 
-    const uint8_t has_residual = exact_canonical ? 0 : 1;
-    const size_t residual_bytes = exact_canonical ? 0 : static_cast<size_t>(input.size());
-
-    const size_t metadata_size = sizeof(ArchiveHeader)
-                               + sizeof(uint8_t)
-                               + sizeof(uint64_t)
-                               + sizeof(uint8_t)
-                               + (N * sizeof(uint32_t));
-
-    const size_t total_size = metadata_size + writer.bytes.size() + residual_bytes;
-    header.compressed_size = total_size;
-
-    std::vector<uint8_t> archive(total_size);
-    size_t cursor = 0;
-
-    std::memcpy(archive.data() + cursor, &header, sizeof(ArchiveHeader));
-    cursor += sizeof(ArchiveHeader);
-
-    const uint8_t n_byte = static_cast<uint8_t>(N);
-    std::memcpy(archive.data() + cursor, &n_byte, sizeof(uint8_t));
-    cursor += sizeof(uint8_t);
-
-    std::memcpy(archive.data() + cursor, &zero_count, sizeof(uint64_t));
-    cursor += sizeof(uint64_t);
-
-    std::memcpy(archive.data() + cursor, &has_residual, sizeof(uint8_t));
-    cursor += sizeof(uint8_t);
-
-    std::memcpy(archive.data() + cursor, counts.data(), N * sizeof(uint32_t));
-    cursor += N * sizeof(uint32_t);
-
-    if (!writer.bytes.empty()) {
-        std::memcpy(archive.data() + cursor, writer.bytes.data(), writer.bytes.size());
-        cursor += writer.bytes.size();
-    }
-
-    if (has_residual) {
-        for (size_t i = 0; i < residual_bytes; ++i) {
-            const size_t word_idx = i / 8;
-            const size_t bit_shift = (i % 8) * 8;
-            archive[cursor + i] = static_cast<uint8_t>((pbv.words[word_idx] >> bit_shift) & 0xFFULL);
-        }
-    }
-
-    return archive;
+const uint8_t has_residual = exact_canonical ? 0 : 1;
+const size_t residual_bytes = exact_canonical ? 0 : static_cast<size_t>(input.size());
+const size_t metadata_size = sizeof(ArchiveHeader)
++ sizeof(uint8_t)
++ sizeof(uint64_t)
++ sizeof(uint8_t)
++ (N * sizeof(uint32_t));
+const size_t total_size = metadata_size + writer.bytes.size() + residual_bytes;
+header.compressed_size = total_size;
+std::vector<uint8_t> archive(total_size);
+size_t cursor = 0;
+std::memcpy(archive.data() + cursor, &header, sizeof(ArchiveHeader));
+cursor += sizeof(ArchiveHeader);
+const uint8_t n_byte = static_cast<uint8_t>(N);
+std::memcpy(archive.data() + cursor, &n_byte, sizeof(uint8_t));
+cursor += sizeof(uint8_t);
+std::memcpy(archive.data() + cursor, &zero_count, sizeof(uint64_t));
+cursor += sizeof(uint64_t);
+std::memcpy(archive.data() + cursor, &has_residual, sizeof(uint8_t));
+cursor += sizeof(uint8_t);
+std::memcpy(archive.data() + cursor, counts.data(), N * sizeof(uint32_t));
+cursor += N * sizeof(uint32_t);
+if (!writer.bytes.empty()) {
+std::memcpy(archive.data() + cursor, writer.bytes.data(), writer.bytes.size());
+cursor += writer.bytes.size();
 }
-
-std::vector<uint8_t> decompress(std::span<const uint8_t> archive) {
-    if (archive.size() < sizeof(ArchiveHeader)) {
-        throw std::runtime_error("Invalid IGDC archive: header too small");
-    }
-
-    ArchiveHeader header{};
-    std::memcpy(&header, archive.data(), sizeof(ArchiveHeader));
-    if (std::memcmp(header.magic, "IGDC", 4) != 0) {
-        throw std::runtime_error("Invalid IGDC archive: bad magic bytes");
-    }
-
-    if (header.original_size == 0) {
-        return {};
-    }
-
-    size_t cursor = sizeof(ArchiveHeader);
-    const uint8_t N = archive[cursor++];
-
-    uint64_t zero_count = 0;
-    std::memcpy(&zero_count, archive.data() + cursor, sizeof(uint64_t));
-    cursor += sizeof(uint64_t);
-
-    const uint8_t has_residual = archive[cursor++];
-
-    std::vector<uint32_t> counts(N);
-    std::memcpy(counts.data(), archive.data() + cursor, N * sizeof(uint32_t));
-    cursor += N * sizeof(uint32_t);
-
-    const uint64_t L = 1ULL << N;
-    const size_t num_words = static_cast<size_t>((L + 63ULL) / 64ULL);
-    std::vector<uint64_t> words(num_words, ~0ULL);
-
-    uint64_t total_index_bits = 0;
-    for (uint32_t level_idx = 0; level_idx < N; ++level_idx) {
-        const uint32_t uk = (N - 1U) - level_idx;
-        const uint32_t index_bits = N - uk;
-        total_index_bits += static_cast<uint64_t>(counts[level_idx]) * index_bits;
-    }
-
-    const size_t packed_index_bytes = static_cast<size_t>((total_index_bits + 7ULL) / 8ULL);
-    BitReader reader{archive.subspan(cursor, packed_index_bytes), 0};
-    std::vector<std::vector<uint32_t>> level_swaps(N);
-    for (uint32_t level_idx = 0; level_idx < N; ++level_idx) {
-        const uint32_t uk = (N - 1U) - level_idx;
-        const uint32_t index_bits = N - uk;
-        level_swaps[level_idx].resize(counts[level_idx]);
-        for (uint32_t s = 0; s < counts[level_idx]; ++s) {
-            level_swaps[level_idx][s] = reader.read(index_bits);
-        }
-    }
-    cursor += packed_index_bytes;
-    if (has_residual) {
-        const size_t orig_bytes = static_cast<size_t>(header.original_size);
-        for (size_t i = 0; i < orig_bytes; ++i) {
-            const size_t word_idx = i / 8;
-            const size_t bit_shift = (i % 8) * 8;
-            const uint64_t mask = ~(0xFFULL << bit_shift);
-            words[word_idx] = (words[word_idx] & mask) |
-            (static_cast<uint64_t>(archive[cursor + i]) << bit_shift);
-        }
-    } else {
-        for (uint64_t pos = 0; pos < zero_count; ++pos) {
-            set_bit(words, pos, 0ULL);
-        }
-    }
-    for (int32_t level_idx = static_cast<int32_t>(N) - 1; level_idx >= 0; --level_idx) {
-        const uint32_t uk = (N - 1U) - static_cast<uint32_t>(level_idx);
-        const auto& swaps = level_swaps[static_cast<size_t>(level_idx)];
-        for (auto it = swaps.rbegin(); it != swaps.rend(); ++it) {
-            swap_adjacent_blocks(words, uk, *it);
-        }
-    }
-    std::vector<uint8_t> restored(static_cast<size_t>(header.original_size));
-    for (size_t i = 0; i < restored.size(); ++i) {
-        const size_t word_idx = i / 8;
-        const size_t bit_shift = (i % 8) * 8;
-        restored[i] = static_cast<uint8_t>((words[word_idx] >> bit_shift) & 0xFFULL);
-    }
+if (has_residual) {
+for (size_t i = 0; i < residual_bytes; ++i) {
+const size_t word_idx = i / 8;
+const size_t bit_shift = (i % 8) * 8;
+archive[cursor + i] = static_cast<uint8_t>((pbv.words[word_idx] >> bit_shift) & 0xFFULL);
+}
+}
+return archive;
+}
+std::vector<uint8_t> decompress(std::span archive) {
+if (archive.size() < sizeof(ArchiveHeader)) {
+throw std::runtime_error("Invalid IGDC archive: header too small");
+}
+ArchiveHeader header{};
+std::memcpy(&header, archive.data(), sizeof(ArchiveHeader));
+if (std::memcmp(header.magic, "IGDC", 4) != 0) {
+throw std::runtime_error("Invalid IGDC archive: bad magic bytes");
+}
+if (header.original_size == 0) {
+return {};
+}
+size_t cursor = sizeof(ArchiveHeader);
+const uint8_t N = archive[cursor++];
+uint64_t zero_count = 0;
+std::memcpy(&zero_count, archive.data() + cursor, sizeof(uint64_t));
+cursor += sizeof(uint64_t);
+const uint8_t has_residual = archive[cursor++];
+std::vector<uint32_t> counts(N);
+std::memcpy(counts.data(), archive.data() + cursor, N * sizeof(uint32_t));
+cursor += N * sizeof(uint32_t);
+const uint64_t L = 1ULL << N;
+const size_t num_words = static_cast<size_t>((L + 63ULL) / 64ULL);
+std::vector<uint64_t> words(num_words, ~0ULL);
+uint64_t total_index_bits = 0;
+for (uint32_t level_idx = 0; level_idx < N; ++level_idx) {
+const uint32_t uk = (N - 1U) - level_idx;
+const uint32_t index_bits = N - uk;
+total_index_bits += static_cast<uint64_t>(counts[level_idx]) * index_bits;
+}
+const size_t packed_index_bytes = static_cast<size_t>((total_index_bits + 7ULL) / 8ULL);
+BitReader reader{archive.subspan(cursor, packed_index_bytes), 0};
+std::vector<std::vector<uint32_t>> level_swaps(N);
+for (uint32_t level_idx = 0; level_idx < N; ++level_idx) {
+const uint32_t uk = (N - 1U) - level_idx;
+const uint32_t index_bits = N - uk;
+level_swaps[level_idx].resize(counts[level_idx]);
+for (uint32_t s = 0; s < counts[level_idx]; ++s) {
+level_swaps[level_idx][s] = reader.read(index_bits);
+}
+}
+cursor += packed_index_bytes;
+if (has_residual) {
+const size_t orig_bytes = static_cast<size_t>(header.original_size);
+for (size_t i = 0; i < orig_bytes; ++i) {
+const size_t word_idx = i / 8;
+const size_t bit_shift = (i % 8) * 8;
+const uint64_t mask = ~(0xFFULL << bit_shift);
+words[word_idx] = (words[word_idx] & mask) |
+(static_cast<uint64_t>(archive[cursor + i]) << bit_shift);
+}
+} else {
+for (uint64_t pos = 0; pos < zero_count; ++pos) {
+set_bit(words, pos, 0ULL);
+}
+}
+for (int32_t level_idx = static_cast<int32_t>(N) - 1; level_idx >= 0; --level_idx) {
+const uint32_t uk = (N - 1U) - static_cast<uint32_t>(level_idx);
+const auto& swaps = level_swaps[static_cast<size_t>(level_idx)];
+for (auto it = swaps.rbegin(); it != swaps.rend(); ++it) {
+swap_adjacent_blocks(words, uk, *it);
+}
+}
+std::vector<uint8_t> restored(static_cast<size_t>(header.original_size));
+for (size_t i = 0; i < restored.size(); ++i) {
+const size_t word_idx = i / 8;
+const size_t bit_shift = (i % 8) * 8;
+restored[i] = static_cast<uint8_t>((words[word_idx] >> bit_shift) & 0xFFULL);
+}
 return restored;
 }
 } // namespace igdc
