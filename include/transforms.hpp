@@ -1,6 +1,7 @@
 #pragma once
 
 #include "igdc.hpp"
+#include "enwik_transform.hpp"
 #include <cstdint>
 #include <span>
 #include <vector>
@@ -126,6 +127,8 @@ inline std::vector<uint8_t> apply_forward_transform(std::span<const uint8_t> inp
             return forward_db_transform(input);
         case StreamType::Video4K:
             return forward_video4k_transform(input);
+        case StreamType::TextEnwik:
+            return forward_enwik_transform(input);
         default:
             return std::vector<uint8_t>(input.begin(), input.end());
     }
@@ -137,6 +140,8 @@ inline std::vector<uint8_t> apply_inverse_transform(std::span<const uint8_t> inp
             return inverse_db_transform(input);
         case StreamType::Video4K:
             return inverse_video4k_transform(input);
+        case StreamType::TextEnwik:
+            return inverse_enwik_transform(input);
         default:
             return std::vector<uint8_t>(input.begin(), input.end());
     }
