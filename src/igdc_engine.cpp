@@ -1,4 +1,3 @@
-
 #include "igdc.hpp"
 #include "bit_vector.hpp"
 
@@ -13,7 +12,6 @@ namespace igdc {
 
 namespace {
 
-// Bit-level read/write helpers on a 64-bit word array (LSB-first per word)
 inline uint64_t get_bit(const std::vector<uint64_t>& words, uint64_t idx) {
     return (words[idx >> 6] >> (idx & 63ULL)) & 1ULL;
 }
@@ -24,13 +22,11 @@ inline void set_bit(std::vector<uint64_t>& words, uint64_t idx, uint64_t val) {
     words[w] = (words[w] & ~(1ULL << b)) | ((val & 1ULL) << b);
 }
 
-// Swap two adjacent blocks of size 2^k starting at block_idx * 2^k and (block_idx + 1) * 2^k
 void swap_adjacent_blocks(std::vector<uint64_t>& words, uint32_t k, uint32_t block_idx) {
     const uint64_t block_bits = 1ULL << k;
     const uint64_t start_a = static_cast<uint64_t>(block_idx) * block_bits;
     const uint64_t start_b = start_a + block_bits;
 
-    // Fast path when blocks align to 64-bit word boundaries (k >= 6)
     if (k >= 6) {
         const size_t word_count = static_cast<size_t>(block_bits >> 6);
         const size_t word_a = static_cast<size_t>(start_a >> 6);
@@ -41,7 +37,6 @@ void swap_adjacent_blocks(std::vector<uint64_t>& words, uint32_t k, uint32_t blo
         return;
     }
 
-    // Bit-level swap for sub-word blocks (k < 6)
     for (uint64_t offset = 0; offset < block_bits; ++offset) {
         const uint64_t bit_a = get_bit(words, start_a + offset);
         const uint64_t bit_b = get_bit(words, start_b + offset);
@@ -52,8 +47,6 @@ void swap_adjacent_blocks(std::vector<uint64_t>& words, uint32_t k, uint32_t blo
     }
 }
 
-// Compute net improvement in alignment with target [0...0 (zero_count) | 1...1]
-// Positive delta means swapping adjacent blocks (block_idx, block_idx + 1) moves closer to target.
 int64_t evaluate_swap_gain(const std::vector<uint64_t>& words,
                             uint32_t k,
                             uint32_t block_idx,
@@ -81,7 +74,6 @@ int64_t evaluate_swap_gain(const std::vector<uint64_t>& words,
     return gain;
 }
 
-// Compact bitstream writer/reader for variable-width (N - k) swap indices
 struct BitWriter {
     std::vector<uint8_t> bytes;
     uint64_t bit_pos = 0;
@@ -134,28 +126,24 @@ std::vector<uint8_t> compress(std::span<const uint8_t> input, StreamType type) {
         return out;
     }
 
-    // Stage 1 & 2: Count 0s/1s and pad with 1s to next power of 2 (L = 2^N)
     PreparedBitVector pbv = prepare_bit_vector(input);
     const uint64_t L = pbv.stats.padded_bit_length;
     const uint32_t N = static_cast<uint32_t>(std::countr_zero(L));
     const uint64_t zero_count = pbv.stats.zero_count;
 
-    // Stage 3: Hierarchical power-of-2 adjacent block swaps (k = N-1 down to 0)
-    // counts[level] stores how many swaps occurred at bit level k = (N - 1 - level)
     std::vector<uint32_t> counts(N, 0);
     std::vector<std::vector<uint32_t>> level_swaps(N);
 
     for (int32_t k = static_cast<int32_t>(N) - 1; k >= 0; --k) {
         const uint32_t uk = static_cast<uint32_t>(k);
         const uint32_t level_idx = (N - 1U) - uk;
-        const uint32_t index_bits = N - uk; // 1 bit at k=N-1, 2 bits at k=N-2, ...
+        const uint32_t index_bits = N - uk;
         const uint64_t num_blocks = 1ULL << index_bits;
 
         bool progress = true;
         while (progress) {
             progress = false;
 
-            // Find best profitable adjacent swap at current level k
             int64_t best_gain_k = 0;
             uint32_t best_idx_k = 0;
             for (uint64_t i = 0; i + 1 < num_blocks; ++i) {
@@ -167,10 +155,9 @@ std::vector<uint8_t> compress(std::span<const uint8_t> input, StreamType type) {
             }
 
             if (best_gain_k <= 0) {
-                break; // No improving swap at level k; drop to k - 1
+                break;
             }
 
-            // Lookahead one level down (k - 1) to check if dropping down is strictly more profitable
             if (k > 0) {
                 const uint32_t lower_k = uk - 1U;
                 const uint32_t lower_index_bits = N - lower_k;
@@ -184,14 +171,12 @@ std::vector<uint8_t> compress(std::span<const uint8_t> input, StreamType type) {
                     }
                 }
 
-                // Compare gain per index-bit spent: (best_gain_lower / lower_index_bits) > (best_gain_k / index_bits)
                 if (best_gain_lower * static_cast<int64_t>(index_bits) >
                     best_gain_k * static_cast<int64_t>(lower_index_bits)) {
-                    break; // More profitable to drop down to level k - 1 now
+                    break;
                 }
             }
 
-            // Execute swap and record index
             swap_adjacent_blocks(pbv.words, uk, best_idx_k);
             level_swaps[level_idx].push_back(best_idx_k);
             counts[level_idx]++;
@@ -199,8 +184,6 @@ std::vector<uint8_t> compress(std::span<const uint8_t> input, StreamType type) {
         }
     }
 
-    // Serialize payload:
-    // [uint8_t N] [uint64_t zero_count] [uint32_t counts[0..N-1]] [bit-packed swap indices] [residual bits if not fully sorted]
     BitWriter writer;
     for (uint32_t level_idx = 0; level_idx < N; ++level_idx) {
         const uint32_t uk = (N - 1U) - level_idx;
@@ -210,7 +193,6 @@ std::vector<uint8_t> compress(std::span<const uint8_t> input, StreamType type) {
         }
     }
 
-    // Check if vector reached exact canonical state [0...0 | 1...1]; if any residual bits remain, store residual
     bool exact_canonical = true;
     for (uint64_t pos = 0; pos < L; ++pos) {
         const uint64_t expected = (pos < zero_count) ? 0ULL : 1ULL;
@@ -224,10 +206,10 @@ std::vector<uint8_t> compress(std::span<const uint8_t> input, StreamType type) {
     const size_t residual_bytes = exact_canonical ? 0 : static_cast<size_t>(input.size());
 
     const size_t metadata_size = sizeof(ArchiveHeader)
-                               + sizeof(uint8_t)                  // N
-                               + sizeof(uint64_t)                 // zero_count
-                               + sizeof(uint8_t)                  // has_residual
-                               + (N * sizeof(uint32_t));          // counts array
+                               + sizeof(uint8_t)
+                               + sizeof(uint64_t)
+                               + sizeof(uint8_t)
+                               + (N * sizeof(uint32_t));
 
     const size_t total_size = metadata_size + writer.bytes.size() + residual_bytes;
     header.compressed_size = total_size;
@@ -257,3 +239,94 @@ std::vector<uint8_t> compress(std::span<const uint8_t> input, StreamType type) {
     }
 
     if (has_residual) {
+        for (size_t i = 0; i < residual_bytes; ++i) {
+            const size_t word_idx = i / 8;
+            const size_t bit_shift = (i % 8) * 8;
+            archive[cursor + i] = static_cast<uint8_t>((pbv.words[word_idx] >> bit_shift) & 0xFFULL);
+        }
+    }
+
+    return archive;
+}
+
+std::vector<uint8_t> decompress(std::span<const uint8_t> archive) {
+    if (archive.size() < sizeof(ArchiveHeader)) {
+        throw std::runtime_error("Invalid IGDC archive: header too small");
+    }
+
+    ArchiveHeader header{};
+    std::memcpy(&header, archive.data(), sizeof(ArchiveHeader));
+    if (std::memcmp(header.magic, "IGDC", 4) != 0) {
+        throw std::runtime_error("Invalid IGDC archive: bad magic bytes");
+    }
+
+    if (header.original_size == 0) {
+        return {};
+    }
+
+    size_t cursor = sizeof(ArchiveHeader);
+    const uint8_t N = archive[cursor++];
+
+    uint64_t zero_count = 0;
+    std::memcpy(&zero_count, archive.data() + cursor, sizeof(uint64_t));
+    cursor += sizeof(uint64_t);
+
+    const uint8_t has_residual = archive[cursor++];
+
+    std::vector<uint32_t> counts(N);
+    std::memcpy(counts.data(), archive.data() + cursor, N * sizeof(uint32_t));
+    cursor += N * sizeof(uint32_t);
+
+    const uint64_t L = 1ULL << N;
+    const size_t num_words = static_cast<size_t>((L + 63ULL) / 64ULL);
+    std::vector<uint64_t> words(num_words, ~0ULL);
+
+    uint64_t total_index_bits = 0;
+    for (uint32_t level_idx = 0; level_idx < N; ++level_idx) {
+        const uint32_t uk = (N - 1U) - level_idx;
+        const uint32_t index_bits = N - uk;
+        total_index_bits += static_cast<uint64_t>(counts[level_idx]) * index_bits;
+    }
+
+    const size_t packed_index_bytes = static_cast<size_t>((total_index_bits + 7ULL) / 8ULL);
+    BitReader reader{archive.subspan(cursor, packed_index_bytes), 0};
+    std::vector<std::vector<uint32_t>> level_swaps(N);
+    for (uint32_t level_idx = 0; level_idx < N; ++level_idx) {
+        const uint32_t uk = (N - 1U) - level_idx;
+        const uint32_t index_bits = N - uk;
+        level_swaps[level_idx].resize(counts[level_idx]);
+        for (uint32_t s = 0; s < counts[level_idx]; ++s) {
+            level_swaps[level_idx][s] = reader.read(index_bits);
+        }
+    }
+    cursor += packed_index_bytes;
+    if (has_residual) {
+        const size_t orig_bytes = static_cast<size_t>(header.original_size);
+        for (size_t i = 0; i < orig_bytes; ++i) {
+            const size_t word_idx = i / 8;
+            const size_t bit_shift = (i % 8) * 8;
+            const uint64_t mask = ~(0xFFULL << bit_shift);
+            words[word_idx] = (words[word_idx] & mask) |
+            (static_cast<uint64_t>(archive[cursor + i]) << bit_shift);
+        }
+    } else {
+        for (uint64_t pos = 0; pos < zero_count; ++pos) {
+            set_bit(words, pos, 0ULL);
+        }
+    }
+    for (int32_t level_idx = static_cast<int32_t>(N) - 1; level_idx >= 0; --level_idx) {
+        const uint32_t uk = (N - 1U) - static_cast<uint32_t>(level_idx);
+        const auto& swaps = level_swaps[static_cast<size_t>(level_idx)];
+        for (auto it = swaps.rbegin(); it != swaps.rend(); ++it) {
+            swap_adjacent_blocks(words, uk, *it);
+        }
+    }
+    std::vector<uint8_t> restored(static_cast<size_t>(header.original_size));
+    for (size_t i = 0; i < restored.size(); ++i) {
+        const size_t word_idx = i / 8;
+        const size_t bit_shift = (i % 8) * 8;
+        restored[i] = static_cast<uint8_t>((words[word_idx] >> bit_shift) & 0xFFULL);
+    }
+return restored;
+}
+} // namespace igdc
