@@ -44,38 +44,55 @@ const char* stream_type_name(igdc::StreamType type) {
 int run_media_demo() {
     igdc::MultimodalDB db;
 
+    // 1. Insert 2D Image (32x32 RGB)
     std::vector<uint8_t> img(32 * 32 * 3, 60);
     auto id_img = db.insert("disneyland_castle_2d", igdc::MediaKind::Image2D, {32, 32, 1, 1, 3}, img, 15.0f);
 
+    // 2. Insert 2D Video (16x16 RGB, 6 frames)
     std::vector<uint8_t> vid(16 * 16 * 6 * 3, 100);
     vid[16 * 16 * 3 + 10] = 220;
     auto id_vid = db.insert("parade_video_gop", igdc::MediaKind::Video2D, {16, 16, 1, 6, 3}, vid, 15.0f);
 
+    // 3. Insert 3D Volume (8x8x8 RGBA)
     std::vector<uint8_t> vol3d(8 * 8 * 8 * 4, 180);
     auto id_3d = db.insert("matterhorn_3d", igdc::MediaKind::Scene3D, {8, 8, 8, 1, 4}, vol3d, 20.0f);
 
+    // 4. Insert 4D Spatiotemporal Sequence (8x8x8x2 RGBA)
     std::vector<uint8_t> vol4d(8 * 8 * 8 * 2 * 4, 90);
     auto id_4d = db.insert("fireworks_4d", igdc::MediaKind::Scene4D, {8, 8, 8, 2, 4}, vol4d, 20.0f);
 
-    // Save entire MultimodalDB to disk (.bdb) and reload into a fresh instance
+    // Save & reload .bdb database
     db.save_db("briansdb_snapshot.bdb");
     igdc::MultimodalDB reloaded;
     reloaded.load_db("briansdb_snapshot.bdb");
 
-    igdc::SearchQuery q;
-    q.filter_kind = true;
-    q.kind = igdc::MediaKind::Scene4D;
-    q.use_geometric_search = true;
-    q.query_3d4d = reloaded.get_record(3).index_3d4d;
-    auto hits = reloaded.search(q);
+    // Test all 4 cross-modal geometric searches:
+    // (A) Image -> Image
+    auto hit_img2img = reloaded.search_2d(reloaded.get_record(0).index_2d, false);
+    // (B) Image -> Video (single frame query sliding across video frames)
+    auto hit_img2vid = reloaded.search_2d(reloaded.get_record(0).index_2d, true);
+    // (C) Video Clip -> Video (multi-frame clip sliding across video frames)
+    auto hit_vid2vid = reloaded.search_2d(reloaded.get_record(1).index_2d, true);
+    // (D) 3D/4D Clip -> 3D/4D Space
+    auto hit_4d24d   = reloaded.search_3d4d(reloaded.get_record(3).index_3d4d);
 
     auto clip_img = reloaded.extract_clip_igdc(id_img, {4, 20, 4, 20, 0, 1, 0, 1});
     auto clip_vid = reloaded.extract_clip_igdc(id_vid, {0, 8, 0, 8, 0, 1, 0, 4});
     auto clip_3d  = reloaded.extract_clip_igdc(id_3d,  {1, 5, 1, 5, 1, 5, 0, 1});
     auto clip_4d  = reloaded.extract_clip_igdc(id_4d,  {2, 6, 2, 6, 2, 6, 0, 2});
 
-    std::cout << "Reloaded .bdb Records: " << reloaded.size()
-              << " | 4D Top Hit: " << hits.front().label << " (score=" << hits.front().score << ")\n"
+    std::cout << "BriansDB (.bdb) Reloaded: " << reloaded.size() << " assets\n"
+              << "  [1] Image->Image Top:     " << hit_img2img.front().label
+              << " (score=" << hit_img2img.front().score << ")\n"
+              << "  [2] Image->Video Top:     " << hit_img2vid.front().label
+              << " @ frame " << hit_img2vid.front().matched_frame_offset
+              << " (score=" << hit_img2vid.front().score << ")\n"
+              << "  [3] VideoClip->Video Top: " << hit_vid2vid.front().label
+              << " @ frame " << hit_vid2vid.front().matched_frame_offset
+              << " (score=" << hit_vid2vid.front().score << ")\n"
+              << "  [4] 3D/4DClip->4D Top:    " << hit_4d24d.front().label
+              << " @ frame " << hit_4d24d.front().matched_frame_offset
+              << " (score=" << hit_4d24d.front().score << ")\n"
               << "Clips -> Img: " << clip_img.size() << "B | Vid: " << clip_vid.size()
               << "B | 3D: " << clip_3d.size() << "B | 4D: " << clip_4d.size() << "B\n";
     return 0;
