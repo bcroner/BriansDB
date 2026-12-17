@@ -1,7 +1,10 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstring>
+#include <numeric>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -10,7 +13,6 @@ namespace igdc {
 
 namespace enwik_detail {
 
-// High-frequency Wikipedia XML & MediaWiki markup tokens mapped to 0x80..0x9F
 constexpr std::array<std::string_view, 32> kWikiTokens = {{
     "  <page>\n    <title>", "</title>\n    <id>", "</id>\n    <revision>\n      <id>",
     "</id>\n      <timestamp>", "</timestamp>\n      <contributor>\n        <username>",
@@ -23,21 +25,21 @@ constexpr std::array<std::string_view, 32> kWikiTokens = {{
 
 constexpr uint8_t kTokenBase = 0x80;
 constexpr uint8_t kEscapeByte = 0xFF;
+constexpr size_t kBwtBlockSize = 65536; // 64 KB blocks for fast O(N log N) sorting
 
 inline std::vector<uint8_t> tokenize_xml(std::span<const uint8_t> in) {
     std::vector<uint8_t> out;
     out.reserve(in.size());
-
     size_t i = 0;
     while (i < in.size()) {
         bool matched = false;
-        if (in[i] == '<' || in[i] == ' ' || in[i] == '&' || in[i] == '[' ||
-            in[i] == '{' || in[i] == '=' || in[i] == '\'' || in[i] == 'h' ||
-            in[i] == 'w' || in[i] == ']' || in[i] == '}') {
+        const uint8_t c = in[i];
+        if (c == '<' || c == ' ' || c == '&' || c == '[' || c == '{' ||
+            c == '=' || c == '\'' || c == 'h' || c == 'w' || c == ']' || c == '}') {
             for (size_t t = 0; t < kWikiTokens.size(); ++t) {
                 const auto tok = kWikiTokens[t];
                 if (i + tok.size() <= in.size() &&
-                    std::string_view(reinterpret_cast<const char*>(in.data() + i), tok.size()) == tok) {
+                    std::memcmp(in.data() + i, tok.data(), tok.size()) == 0) {
                     out.push_back(static_cast<uint8_t>(kTokenBase + t));
                     i += tok.size();
                     matched = true;
@@ -59,7 +61,6 @@ inline std::vector<uint8_t> tokenize_xml(std::span<const uint8_t> in) {
 inline std::vector<uint8_t> detokenize_xml(std::span<const uint8_t> in) {
     std::vector<uint8_t> out;
     out.reserve(in.size() * 2);
-
     size_t i = 0;
     while (i < in.size()) {
         const uint8_t b = in[i++];
@@ -75,61 +76,168 @@ inline std::vector<uint8_t> detokenize_xml(std::span<const uint8_t> in) {
     return out;
 }
 
-} // namespace enwik_detail
+// Forward Block-Wise BWT + Move-To-Front (MTF)
+inline std::vector<uint8_t> forward_bwt_mtf(std::span<const uint8_t> in) {
+    std::vector<uint8_t> out;
+    out.reserve(in.size() + (in.size() / kBwtBlockSize + 1) * 4);
 
-// Forward --enwik transform: XML/Wiki Tokenization + MSB-to-LSB Bit-Plane Grouping
-inline std::vector<uint8_t> forward_enwik_transform(std::span<const uint8_t> input) {
-    std::vector<uint8_t> tok = enwik_detail::tokenize_xml(input);
-    const size_t n = tok.size();
-    if (n == 0) return tok;
+    std::array<uint8_t, 256> mtf_table{};
+    std::iota(mtf_table.begin(), mtf_table.end(), 0);
 
-    // Group bits by significance (bit 7 first, down to bit 0) so IGDC sees massive 0-runs
-    const size_t plane_bytes = (n + 7) / 8;
-    std::vector<uint8_t> out(sizeof(uint64_t) + plane_bytes * 8, 0);
+    for (size_t offset = 0; offset < in.size(); offset += kBwtBlockSize) {
+        const size_t n = std::min(kBwtBlockSize, in.size() - offset);
+        const uint8_t* blk = in.data() + offset;
 
-    const uint64_t orig_tok_len = static_cast<uint64_t>(n);
-    for (int b = 0; b < 8; ++b) out[b] = static_cast<uint8_t>((orig_tok_len >> (b * 8)) & 0xFFULL);
+        std::vector<uint32_t> sa(n);
+        std::iota(sa.begin(), sa.end(), 0);
 
-    uint8_t* planes = out.data() + sizeof(uint64_t);
-    for (size_t i = 0; i < n; ++i) {
-        const uint8_t byte_val = tok[i];
-        const size_t dst_byte = i >> 3;
-        const uint8_t dst_bit = static_cast<uint8_t>(1U << (i & 7U));
-        for (int bit = 7; bit >= 0; --bit) {
-            if ((byte_val >> bit) & 1U) {
-                const size_t plane_idx = static_cast<size_t>(7 - bit);
-                planes[plane_idx * plane_bytes + dst_byte] |= dst_bit;
+        std::sort(sa.begin(), sa.end(), [&](uint32_t a, uint32_t b) {
+            if (a == b) return false;
+            for (size_t k = 0; k < n; ++k) {
+                const uint8_t ca = blk[(a + k) % n];
+                const uint8_t cb = blk[(b + k) % n];
+                if (ca != cb) return ca < cb;
+            }
+            return a < b;
+        });
+
+        uint32_t primary_idx = 0;
+        for (uint32_t i = 0; i < n; ++i) {
+            if (sa[i] == 0) { primary_idx = i; break; }
+        }
+
+        // Write 4-byte primary index header for this block
+        for (int b = 0; b < 4; ++b) {
+            out.push_back(static_cast<uint8_t>((primary_idx >> (b * 8)) & 0xFFU));
+        }
+
+        // Emit BWT last-column passed directly through Move-To-Front
+        for (size_t i = 0; i < n; ++i) {
+            const uint8_t sym = blk[(sa[i] + n - 1) % n];
+            uint8_t rank = 0;
+            while (mtf_table[rank] != sym) ++rank;
+            out.push_back(rank);
+            if (rank > 0) {
+                std::memmove(mtf_table.data() + 1, mtf_table.data(), rank);
+                mtf_table[0] = sym;
             }
         }
     }
     return out;
 }
 
-// Inverse --enwik transform: Reconstruct bytes from Bit-Planes + Detokenize XML/Wiki
-inline std::vector<uint8_t> inverse_enwik_transform(std::span<const uint8_t> input) {
-    if (input.size() < sizeof(uint64_t)) return {};
+// Inverse Move-To-Front (MTF) + Inverse Block-Wise BWT (LF-Mapping)
+inline std::vector<uint8_t> inverse_bwt_mtf(std::span<const uint8_t> in, size_t expected_total) {
+    std::vector<uint8_t> out;
+    out.reserve(expected_total);
 
-    uint64_t n = 0;
-    for (int b = 0; b < 8; ++b) n |= (static_cast<uint64_t>(input[b]) << (b * 8));
+    std::array<uint8_t, 256> mtf_table{};
+    std::iota(mtf_table.begin(), mtf_table.end(), 0);
+
+    size_t cursor = 0;
+    while (out.size() < expected_total && cursor + 4 <= in.size()) {
+        uint32_t primary_idx = 0;
+        for (int b = 0; b < 4; ++b) {
+            primary_idx |= (static_cast<uint32_t>(in[cursor++]) << (b * 8));
+        }
+
+        const size_t n = std::min(kBwtBlockSize, expected_total - out.size());
+        std::vector<uint8_t> bwt_col(n);
+        std::array<uint32_t, 256> counts{};
+
+        for (size_t i = 0; i < n; ++i) {
+            const uint8_t rank = in[cursor++];
+            const uint8_t sym = mtf_table[rank];
+            bwt_col[i] = sym;
+            counts[sym]++;
+            if (rank > 0) {
+                std::memmove(mtf_table.data() + 1, mtf_table.data(), rank);
+                mtf_table[0] = sym;
+            }
+        }
+
+        // Build LF-mapping table in O(N)
+        std::array<uint32_t, 256> start_pos{};
+        uint32_t sum = 0;
+        for (int c = 0; c < 256; ++c) {
+            start_pos[c] = sum;
+            sum += counts[c];
+        }
+
+        std::vector<uint32_t> lf(n);
+        for (size_t i = 0; i < n; ++i) {
+            lf[i] = start_pos[bwt_col[i]]++;
+        }
+
+        std::vector<uint8_t> restored_blk(n);
+        uint32_t idx = primary_idx;
+        for (size_t i = n; i > 0; --i) {
+            restored_blk[i - 1] = bwt_col[idx];
+            idx = lf[idx];
+        }
+        out.insert(out.end(), restored_blk.begin(), restored_blk.end());
+    }
+    return out;
+}
+
+} // namespace enwik_detail
+
+inline std::vector<uint8_t> forward_enwik_transform(std::span<const uint8_t> input) {
+    std::vector<uint8_t> tok = enwik_detail::tokenize_xml(input);
+    const uint64_t tok_len = static_cast<uint64_t>(tok.size());
+    if (tok_len == 0) return {};
+
+    std::vector<uint8_t> bwt_mtf = enwik_detail::forward_bwt_mtf(tok);
+    const size_t n = bwt_mtf.size();
+    const size_t plane_bytes = (n + 7) / 8;
+
+    std::vector<uint8_t> out(16 + plane_bytes * 8, 0);
+    for (int b = 0; b < 8; ++b) {
+        out[b] = static_cast<uint8_t>((tok_len >> (b * 8)) & 0xFFULL);
+        out[8 + b] = static_cast<uint8_t>((static_cast<uint64_t>(n) >> (b * 8)) & 0xFFULL);
+    }
+
+    uint8_t* planes = out.data() + 16;
+    for (size_t i = 0; i < n; ++i) {
+        const uint8_t val = bwt_mtf[i];
+        const size_t dst_byte = i >> 3;
+        const uint8_t dst_bit = static_cast<uint8_t>(1U << (i & 7U));
+        for (int bit = 7; bit >= 0; --bit) {
+            if ((val >> bit) & 1U) {
+                planes[static_cast<size_t>(7 - bit) * plane_bytes + dst_byte] |= dst_bit;
+            }
+        }
+    }
+    return out;
+}
+
+inline std::vector<uint8_t> inverse_enwik_transform(std::span<const uint8_t> input) {
+    if (input.size() < 16) return {};
+
+    uint64_t tok_len = 0, n = 0;
+    for (int b = 0; b < 8; ++b) {
+        tok_len |= (static_cast<uint64_t>(input[b]) << (b * 8));
+        n |= (static_cast<uint64_t>(input[8 + b]) << (b * 8));
+    }
     if (n == 0) return {};
 
     const size_t plane_bytes = static_cast<size_t>((n + 7) / 8);
-    const uint8_t* planes = input.data() + sizeof(uint64_t);
-    std::vector<uint8_t> tok(static_cast<size_t>(n), 0);
+    const uint8_t* planes = input.data() + 16;
+    std::vector<uint8_t> bwt_mtf(static_cast<size_t>(n), 0);
 
     for (size_t i = 0; i < static_cast<size_t>(n); ++i) {
         const size_t src_byte = i >> 3;
         const uint8_t src_mask = static_cast<uint8_t>(1U << (i & 7U));
-        uint8_t byte_val = 0;
+        uint8_t val = 0;
         for (int bit = 7; bit >= 0; --bit) {
-            const size_t plane_idx = static_cast<size_t>(7 - bit);
-            if (planes[plane_idx * plane_bytes + src_byte] & src_mask) {
-                byte_val |= static_cast<uint8_t>(1U << bit);
+            if (planes[static_cast<size_t>(7 - bit) * plane_bytes + src_byte] & src_mask) {
+                val |= static_cast<uint8_t>(1U << bit);
             }
         }
-        tok[i] = byte_val;
+        bwt_mtf[i] = val;
     }
 
+    std::vector<uint8_t> tok = enwik_detail::inverse_bwt_mtf(bwt_mtf, static_cast<size_t>(tok_len));
     return enwik_detail::detokenize_xml(tok);
 }
 
