@@ -44,22 +44,21 @@ struct SearchHit {
 class MultimodalDB {
 public:
     uint64_t insert(std::string label, MediaKind kind, Dimensions4D dims,
-                    std::span<const uint8_t> raw_data, float lossy_ratio = 25.0f) {
-        const uint64_t expected = uint64_t(dims.width) * dims.height * dims.depth * dims.frames * dims.channels;
-        if (raw_data.size() != expected) throw std::invalid_argument("Tensor size mismatch");
+                    std::span<const uint8_t> raw, float ratio = 25.0f) {
+        const uint64_t exp = uint64_t(dims.width) * dims.height * dims.depth * dims.frames * dims.channels;
+        if (raw.size() != exp) throw std::invalid_argument("Tensor size mismatch");
 
         MediaRecord rec{next_id_++, std::move(label), kind, dims, {}, {}, {}, {}};
         if (kind == MediaKind::Video2D && dims.channels == 3) {
-            const size_t fbytes = size_t(dims.width) * dims.height * 3;
-            const uint32_t gframes = std::min<uint32_t>(180, dims.frames);
-            std::vector<std::vector<uint8_t>> frames(gframes);
-            rec.index_2d = {dims.width, dims.height, static_cast<uint16_t>(gframes), {}};
-            for (uint32_t f = 0; f < gframes; ++f) {
-                frames[f].assign(raw_data.begin() + f * fbytes, raw_data.begin() + (f + 1) * fbytes);
-                auto f_tris = encode_lossy_triangles(frames[f], dims.width, dims.height, lossy_ratio);
-                for (auto& tri : f_tris.triangles) {
-                    tri.start_frame = static_cast<uint16_t>(f);
-                    tri.end_frame = static_cast<uint16_t>(f);
+            const size_t fb = size_t(dims.width) * dims.height * 3;
+            const uint32_t gf = std::min<uint32_t>(180, dims.frames);
+            std::vector<std::vector<uint8_t>> frames(gf);
+            rec.index_2d = {dims.width, dims.height, uint16_t(gf), {}};
+            for (uint32_t f = 0; f < gf; ++f) {
+                frames[f].assign(raw.begin() + f * fb, raw.begin() + (f + 1) * fb);
+                auto ft = encode_lossy_triangles(frames[f], dims.width, dims.height, ratio);
+                for (auto& tri : ft.triangles) {
+                    tri.start_frame = tri.end_frame = uint16_t(f);
                     rec.index_2d.triangles.push_back(tri);
                 }
             }
@@ -67,47 +66,44 @@ public:
         } else {
             rec.bit_tables.reserve(8);
             for (uint32_t b = 0; b < 8; ++b) rec.bit_tables.emplace_back(16);
-            for (uint32_t pk = 0; pk < raw_data.size(); ++pk) {
-                for (uint32_t b = 0; b < 8; ++b) rec.bit_tables[b].write(pk, (raw_data[pk] >> b) & 1U);
-            }
+            for (uint32_t pk = 0; pk < raw.size(); ++pk)
+                for (uint32_t b = 0; b < 8; ++b) rec.bit_tables[b].write(pk, (raw[pk] >> b) & 1U);
+
             if (kind == MediaKind::Image2D && dims.channels == 3) {
-                rec.index_2d = encode_lossy_triangles(raw_data, dims.width, dims.height, lossy_ratio);
+                rec.index_2d = encode_lossy_triangles(raw, dims.width, dims.height, ratio);
             } else if ((kind == MediaKind::Scene3D || kind == MediaKind::Scene4D) && dims.channels == 4) {
-                const size_t vbytes = size_t(dims.width) * dims.height * dims.depth * 4;
+                const size_t vb = size_t(dims.width) * dims.height * dims.depth * 4;
                 std::vector<std::vector<uint8_t>> vols(dims.frames);
-                for (uint32_t f = 0; f < dims.frames; ++f) {
-                    vols[f].assign(raw_data.begin() + f * vbytes, raw_data.begin() + (f + 1) * vbytes);
-                }
-                rec.index_3d4d = encode_lossy_4d_tetras(vols, dims.width, dims.height, dims.depth, lossy_ratio);
+                for (uint32_t f = 0; f < dims.frames; ++f)
+                    vols[f].assign(raw.begin() + f * vb, raw.begin() + (f + 1) * vb);
+                rec.index_3d4d = encode_lossy_4d_tetras(vols, dims.width, dims.height, dims.depth, ratio);
             }
         }
         records_.push_back(std::move(rec));
         return records_.back().id;
     }
 
-    std::vector<SearchHit> search_2d(const TriangleImageArchive& query_clip,
-                                     bool target_videos_only = false, size_t max_results = 10) const {
+    std::vector<SearchHit> search_2d(const TriangleImageArchive& q, bool vids_only = false, size_t max_r = 10) const {
         std::vector<SearchHit> hits;
-        for (const auto& rec : records_) {
-            if (rec.kind != MediaKind::Image2D && rec.kind != MediaKind::Video2D) continue;
-            if (target_videos_only && rec.kind != MediaKind::Video2D) continue;
-            const auto [best_t, best_score] = search_detail::best_2d_window_match(query_clip, rec.index_2d);
-            hits.push_back({rec.id, rec.label, rec.kind, rec.dims, best_t, best_score});
+        for (const auto& r : records_) {
+            if ((r.kind != MediaKind::Image2D && r.kind != MediaKind::Video2D) || (vids_only && r.kind != MediaKind::Video2D)) continue;
+            const auto [bt, bs] = search_detail::best_2d_window_match(q, r.index_2d);
+            hits.push_back({r.id, r.label, r.kind, r.dims, bt, bs});
         }
         std::sort(hits.begin(), hits.end(), [](const auto& a, const auto& b) { return a.score > b.score; });
-        if (hits.size() > max_results) hits.resize(max_results);
+        if (hits.size() > max_r) hits.resize(max_r);
         return hits;
     }
 
-    std::vector<SearchHit> search_3d4d(const TetraSceneArchive& query_clip, size_t max_results = 10) const {
+    std::vector<SearchHit> search_3d4d(const TetraSceneArchive& q, size_t max_r = 10) const {
         std::vector<SearchHit> hits;
-        for (const auto& rec : records_) {
-            if (rec.kind != MediaKind::Scene3D && rec.kind != MediaKind::Scene4D) continue;
-            const auto [best_t, best_score] = search_detail::best_3d4d_window_match(query_clip, rec.index_3d4d);
-            hits.push_back({rec.id, rec.label, rec.kind, rec.dims, best_t, best_score});
+        for (const auto& r : records_) {
+            if (r.kind != MediaKind::Scene3D && r.kind != MediaKind::Scene4D) continue;
+            const auto [bt, bs] = search_detail::best_3d4d_window_match(q, r.index_3d4d);
+            hits.push_back({r.id, r.label, r.kind, r.dims, bt, bs});
         }
         std::sort(hits.begin(), hits.end(), [](const auto& a, const auto& b) { return a.score > b.score; });
-        if (hits.size() > max_results) hits.resize(max_results);
+        if (hits.size() > max_r) hits.resize(max_r);
         return hits;
     }
 
@@ -117,36 +113,31 @@ public:
         if (!t) throw std::runtime_error("Record ID not found");
         const auto& d = t->dims;
         if (box.x0 >= box.x1 || box.x1 > d.width || box.y0 >= box.y1 || box.y1 > d.height ||
-            box.z0 >= box.z1 || box.z1 > d.depth || box.t0 >= box.t1 || box.t1 > d.frames) {
+            box.z0 >= box.z1 || box.z1 > d.depth || box.t0 >= box.t1 || box.t1 > d.frames)
             throw std::out_of_range("ClipBox4D out of bounds");
-        }
+
         std::vector<uint8_t> clip;
         if (t->kind == MediaKind::Video2D && !t->lossless_video_gop.empty()) {
             auto frames = decompress_video_gop_lossless(t->lossless_video_gop);
             const size_t sy = size_t(d.width) * d.channels;
-            for (uint32_t f = box.t0; f < box.t1; ++f) {
+            for (uint32_t f = box.t0; f < box.t1; ++f)
                 for (uint32_t y = box.y0; y < box.y1; ++y) {
-                    const size_t off = y * sy + box.x0 * d.channels;
-                    const size_t len = size_t(box.x1 - box.x0) * d.channels;
+                    const size_t off = y * sy + box.x0 * d.channels, len = size_t(box.x1 - box.x0) * d.channels;
                     clip.insert(clip.end(), frames[f].begin() + off, frames[f].begin() + off + len);
                 }
-            }
             return igdc::compress(clip, StreamType::Video4K);
         }
         const size_t sx = d.channels, sy = size_t(d.width) * sx, sz = size_t(d.height) * sy, st = size_t(d.depth) * sz;
-        for (uint32_t f = box.t0; f < box.t1; ++f) {
-            for (uint32_t z = box.z0; z < box.z1; ++z) {
+        for (uint32_t f = box.t0; f < box.t1; ++f)
+            for (uint32_t z = box.z0; z < box.z1; ++z)
                 for (uint32_t y = box.y0; y < box.y1; ++y) {
-                    const size_t start = f * st + z * sz + y * sy + box.x0 * sx;
-                    const size_t len = size_t(box.x1 - box.x0) * sx;
+                    const size_t start = f * st + z * sz + y * sy + box.x0 * sx, len = size_t(box.x1 - box.x0) * sx;
                     for (size_t i = 0; i < len; ++i) {
                         uint8_t val = 0;
                         for (uint32_t b = 0; b < 8; ++b) val |= uint8_t(t->bit_tables[b].read(uint32_t(start + i)) << b);
                         clip.push_back(val);
                     }
                 }
-            }
-        }
         return igdc::compress(clip, t->kind == MediaKind::Image2D ? StreamType::Video4K : StreamType::GenericBinary);
     }
 
@@ -155,14 +146,14 @@ public:
         if (!out) throw std::runtime_error("Cannot write .bdb: " + path);
         out.write("BDB1", 4);
         db_io::write_pod(out, next_id_);
-        db_io::write_pod(out, static_cast<uint32_t>(records_.size()));
+        db_io::write_pod(out, uint32_t(records_.size()));
         for (const auto& rec : records_) {
             db_io::write_pod(out, rec.id);
-            db_io::write_pod(out, static_cast<uint32_t>(rec.label.size()));
+            db_io::write_pod(out, uint32_t(rec.label.size()));
             out.write(rec.label.data(), rec.label.size());
             db_io::write_pod(out, rec.kind);
             db_io::write_pod(out, rec.dims);
-            db_io::write_pod(out, static_cast<uint8_t>(rec.bit_tables.size()));
+            db_io::write_pod(out, uint8_t(rec.bit_tables.size()));
             for (const auto& tbl : rec.bit_tables) db_io::write_blob(out, tbl.export_table_igdc());
             db_io::write_blob(out, rec.lossless_video_gop);
             db_io::write_tri_archive(out, rec.index_2d);
@@ -200,8 +191,9 @@ public:
     const MediaRecord& get_record(size_t idx) const { return records_.at(idx); }
     size_t size() const { return records_.size(); }
 
-    private:
-        uint64_t next_id_ = 1;
-    std::vector records_;
+private:
+    uint64_t next_id_ = 1;
+    std::vector<MediaRecord> records_;
 };
-} // namespace igdc   
+
+} // namespace igdc
