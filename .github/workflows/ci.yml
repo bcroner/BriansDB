@@ -1,0 +1,43 @@
+name: IGDC Build & Lossless Verification
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  build-and-test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure CMake
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build IGDC
+        run: cmake --build build --config Release
+
+      - name: Run Lossless Round-Trip Verification
+        shell: bash
+        run: |
+          BIN="./build/igdc"
+          if [ -f "./build/Release/igdc.exe" ]; then
+            BIN="./build/Release/igdc.exe"
+          fi
+
+          # Test 1: Structured text / README
+          $BIN b README.md || $BIN b CMakeLists.txt
+
+          # Test 2: Generated binary pattern (64 KB)
+          python3 -c "import os; open('test_bin.dat', 'wb').write(os.urandom(65536))"
+          $BIN b test_bin.dat
+
+          # Test 3: Highly compressible database-like repeating records (256 KB)
+          python3 -c "open('test_db.dat', 'wb').write(b'ID=0001|USER=BRIAN|TARGET=DISNEYLAND\n' * 7000)"
+          $BIN b test_db.dat
