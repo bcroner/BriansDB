@@ -23,7 +23,7 @@ jobs:
       - name: Build IGDC
         run: cmake --build build --config Release
 
-      - name: Run Lossless & Sparse Bit-Table Verification
+      - name: Run Lossless & Multimodal Benchmarks
         shell: bash
         run: |
           BIN="./build/igdc"
@@ -35,11 +35,11 @@ jobs:
           python3 -c "import os; open('test_bin.dat', 'wb').write(os.urandom(4096))"
           $BIN b test_bin.dat
 
-          # Test 2: Database Columnar + Delta Mode (8 KB fixed-stride records)
+          # Test 2: Database Columnar + Delta Mode (8 KB)
           python3 -c "open('test_db.dat', 'wb').write(b'ID=0001|USER=BRIAN|GO=DISNEY!\n' * 256)"
           $BIN b test_db.dat --db
 
-          # Test 3: 4K Video Tile Mode (RGB24 gradient, 64x32x3 = 6 KB)
+          # Test 3: 4K Video Tile Mode (64x32 RGB24 = 6 KB)
           python3 -c "
           w, h = 64, 32
           buf = bytearray(w * h * 3)
@@ -53,5 +53,27 @@ jobs:
           "
           $BIN b test_vid.rgb --video4k
 
-          # Test 4: 1-Bit Sparse Tables + Image/Video/3D/4D Clip Extraction
+          # Test 4: Hutter Prize --enwik Wikipedia XML Benchmark (~16 KB sample)
+          python3 -c "
+          page = (
+              '  <page>\n'
+              '    <title>Disneyland</title>\n'
+              '    <id>421955</id>\n'
+              '    <revision>\n'
+              '      <id>1001</id>\n'
+              '      <timestamp>2006-03-01T12:00:00Z</timestamp>\n'
+              '      <contributor>\n'
+              '        <username>BrianCroner</username>\n'
+              '        <id>777</id>\n'
+              '      </contributor>\n'
+              '      <text xml:space=\"preserve\">Disneyland is a theme park in Anaheim, California. '
+              '[[Category:Theme parks]] {{cite web | url=http://disneyland.com}}</text>\n'
+              '    </revision>\n'
+              '  </page>\n'
+          )
+          open('test_enwik.xml', 'wb').write((page * 40).encode('utf-8'))
+          "
+          $BIN b test_enwik.xml --enwik
+
+          # Test 5: 1-Bit Sparse Tables, .bdb Persistence & 2D/Video/3D/4D Cross-Modal Search
           $BIN demo-media
