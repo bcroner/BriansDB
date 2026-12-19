@@ -18,6 +18,30 @@
 #include <cstring>
 #include <vector>
 
+#include "rzn.hpp"
+
+#ifndef LIMHI
+#define LIMHI 500
+#endif
+#ifndef FASTSH
+#define FASTSH 1
+#endif
+#ifndef CONF
+#define CONF 1
+#endif
+#ifndef APM3
+#define APM3 1
+#endif
+#ifndef RZN
+#define RZN 0
+#endif
+#ifndef RZN_H
+#define RZN_H 96
+#endif
+#ifndef RZN_L
+#define RZN_L 2
+#endif
+
 namespace tcm {
 
 // ---------------- logistic helpers (12-bit probabilities) ----------------
@@ -134,7 +158,7 @@ struct APM {
 
 // ---------------- the predictor ----------------
 constexpr int NORD = 7;            // orders 0..6
-constexpr int NEXTRA = 4;          // word alone, sparse (byte 2), sparse (bytes 2-3), column
+constexpr int NEXTRA = 9;          // word alone, sparse x2, column, 3 words, markup state, order 8, order 12, prev word + 2 bytes
 constexpr int TBITS = 24;          // 16M slots per table
 
 struct Predictor {
@@ -144,19 +168,30 @@ struct Predictor {
     static constexpr int NT = NORD + 1 + NEXTRA;
     uint32_t idx[NT] = {0};
     uint32_t hctx[NT] = {0};
-    uint32_t col = 0, last_nl = 0;
+    uint32_t col = 0, last_nl = 0, word2 = 0;
+    int in_link = 0, in_tmpl = 0, in_tag = 0, line_kind = 0;
+    int mstate() const { return (in_link ? 1 : 0) | (in_tmpl ? 2 : 0) | (in_tag ? 4 : 0) | (line_kind << 3); }
     std::vector<uint8_t> hist;
     std::vector<uint32_t> mtab;            // hash of last MINLEN bytes -> position
     uint32_t mptr = 0, mlen = 0;
     int mbit = 0;
     uint32_t c4 = 0, word = 0, word1 = 0;
     int c0 = 1, bitpos = 0;
-    Mixer mx, mx2, mfinal;
-    APM a1, a2;
+    Mixer mx, mx2, mx3, mfinal;
+#if RZN
+    static constexpr int RZN_IN = 64;
+    rzn::Net net{RZN_IN, RZN_H, RZN_L, 12345};
+    std::vector<uint8_t> nin = std::vector<uint8_t>(RZN_IN);
+    std::vector<uint32_t> rtbl = std::vector<uint32_t>(1u << 22, 1u << 31);
+    std::vector<uint16_t> rfast = std::vector<uint16_t>(1u << 22, 32768);
+    uint32_t ridx = 0;
+    int net_z_last = 0;
+#endif
+    APM a1, a2, a3;
     int pr = 2048, pmix = 2048;
     static constexpr int MINLEN = 7;
 
-    Predictor() : run(64 * 2, 1u << 31), mtab(1u << 22), mx(2 * NT + 2, 256 * 3), mx2(2 * NT + 2, 256 * 256), mfinal(3, 256), a1(256), a2(65536) {
+    Predictor() : run(64 * 2, 1u << 31), mtab(1u << 22), mx((2 + CONF) * NT + 2 + 3 * RZN, 256 * 3), mx2((2 + CONF) * NT + 2 + 3 * RZN, 256 * 256), mx3((2 + CONF) * NT + 2 + 3 * RZN, 256 * 64), mfinal(4, 256), a1(256), a2(65536), a3(1 << 16) {
         for (auto& t : tbl) t.assign(1u << TBITS, 1u << 31);
         for (auto& t : fast) t.assign(1u << TBITS, 32768);
         hist.reserve(1 << 20);
@@ -174,11 +209,20 @@ struct Predictor {
         for (int i = 0; i < NT; ++i) idx[i] = h32(hctx[i], uint32_t(c0) * 0x2545F491u + uint32_t(i)) >> (32 - TBITS);
     }
 
+    int mbit_pred() const { return mlen > 0 ? (hist[mptr] >> (7 - bitpos)) & 1 : 0; }
+
     int predict() {
         for (int i = 0; i < NT; ++i) {
             const int s = stretch(slot_p(tbl[i][idx[i]]));
             const int f = stretch(std::max(1, std::min(4095, int(fast[i][idx[i]] >> 4))));
-            mx.add(s); mx2.add(s); mx.add(f); mx2.add(f);
+            mx.add(s); mx2.add(s); mx3.add(s); mx.add(f); mx2.add(f); mx3.add(f);
+#if CONF
+            {   // confidence: the stretch scaled by how often this slot has been seen
+                const int n = int(tbl[i][idx[i]] & 1023);
+                const int cf = n == 0 ? 0 : (s * std::min(n, 31)) >> 5;
+                mx.add(cf); mx2.add(cf); mx3.add(cf);
+            }
+#endif
         }
         // match model
         int mconf = 0;
@@ -190,40 +234,83 @@ struct Predictor {
             mconf = expected ? stretch(p) : -stretch(p);
             (void)l;
         }
+#if RZN
+        {   // RZN integral neural network
+            int k = 0;
+            for (int b = 0; b < 8; ++b) nin[size_t(k++)] = (c0 >> b) & 1;
+            for (int b = 0; b < 24; ++b) nin[size_t(k++)] = (c4 >> b) & 1;
+            for (int b = 0; b < 16; ++b) nin[size_t(k++)] = (word >> (b + 8)) & 1;
+            const int ms = mstate();
+            for (int b = 0; b < 6; ++b) nin[size_t(k++)] = (ms >> b) & 1;
+            nin[size_t(k++)] = mlen > 0;
+            nin[size_t(k++)] = mlen > 0 && mbit_pred();
+            nin[size_t(k++)] = mlen >= 16;
+            nin[size_t(k++)] = mlen >= 32;
+            while (k < RZN_IN) nin[size_t(k++)] = 0;
+            const int z = net.forward(nin);
+            net_z_last = z;
+            const int zs = std::max(-2047, std::min(2047, z * 16));
+            ridx = h32(net.pattern_hash(), uint32_t(c0)) >> 10;
+            const int rs = stretch(slot_p(rtbl[ridx]));
+            const int rf = stretch(std::max(1, std::min(4095, int(rfast[ridx] >> 4))));
+            for (Mixer* m : {&mx, &mx2, &mx3}) { m->add(zs); m->add(rs); m->add(rf); }
+        }
+#endif
         mx.add(mconf);
         mx.add(256);
         mx2.add(mconf);
         mx2.add(256);
+        mx3.add(mconf);
+        mx3.add(256);
         const int mlb = mlen == 0 ? 0 : mlen < 16 ? 1 : 2;
         const int q1 = mx.mix(c0 + 256 * mlb);
         const int q2 = mx2.mix(c0 | int(c4 & 0xFF) << 8);
+        const int q3 = mx3.mix(c0 | mstate() << 8);
         mfinal.add(stretch(q1));
         mfinal.add(stretch(q2));
+        mfinal.add(stretch(q3));
         mfinal.add(256);
         pmix = mfinal.mix(c0);
         const int p1 = a1.pp(pmix, c0);
         const int p2 = a2.pp(pmix, int((c0 | (c4 & 0xFF) << 8) & 0xFFFF));
+#if APM3
+        const int p3 = a3.pp(pmix, int(h32(c4 & 0xFFFF, uint32_t(c0)) >> 16));
+        pr = (2 * pmix + 2 * p1 + 3 * p2 + p3 * 1 + 4) >> 3;
+#else
         pr = (pmix + p1 + 2 * p2 + 2) >> 2;
+#endif
         pr = std::max(1, std::min(4095, pr));
         return pr;
     }
 
     void update(int bit) {
         for (int i = 0; i < NT; ++i) {
-            slot_update(tbl[i][idx[i]], bit, i < 2 ? 1000 : 250);
+            slot_update(tbl[i][idx[i]], bit, i < 2 ? 1000 : LIMHI);
             uint16_t& q = fast[i][idx[i]];
-            q = uint16_t(int(q) + (((bit ? 65535 : 0) - int(q)) >> 3));
+            q = uint16_t(int(q) + (((bit ? 65535 : 0) - int(q)) >> FASTSH));
         }
         if (mlen > 0) {
             const int l = int(std::min<uint32_t>(mlen, 31));
             slot_update(run[size_t(l) * 2 + mbit], bit == mbit, 1000);
             if (bit != mbit) mlen = 0;
         }
+#if RZN
+        { static uint64_t right = 0, total = 0, base = 0; static int prev = 0;
+          right += (net_z_last >= 0) == (bit != 0); base += (prev == bit); prev = bit; ++total;
+          if ((total & ((1u << 22) - 1)) == 0) std::fprintf(stderr, "RZN sign right %.1f%%  (repeat-last-bit %.1f%%)\n", 100.0 * right / total, 100.0 * base / total); }
+        net.learn(bit);
+        slot_update(rtbl[ridx], bit, 500);
+        rfast[ridx] = uint16_t(int(rfast[ridx]) + (((bit ? 65535 : 0) - int(rfast[ridx])) >> 1));
+#endif
         mx.update(bit, 7);
         mx2.update(bit, 7);
+        mx3.update(bit, 7);
         mfinal.update(bit, 2);
         a1.update(bit);
         a2.update(bit);
+#if APM3
+        a3.update(bit);
+#endif
 
         c0 = (c0 << 1) | bit;
         ++bitpos;
@@ -236,7 +323,7 @@ struct Predictor {
             // word context: letters, case-folded
             const int lc = (c >= 'A' && c <= 'Z') ? c + 32 : c;
             if ((lc >= 'a' && lc <= 'z') || c >= 128) word = (word + uint32_t(lc) + 1) * 0x2F0F3A3u;
-            else if (word) { word1 = word; word = 0; }
+            else if (word) { word2 = word1; word1 = word; word = 0; }
             // context hashes
             uint32_t h = 0;
             hctx[0] = 0;
@@ -253,6 +340,34 @@ struct Predictor {
             hctx[NORD + 2] = h32(0xABCD0000u | ((c4 >> 8) & 0xFF), 1);
             hctx[NORD + 3] = h32(0x12340000u | ((c4 >> 8) & 0xFFFF), 2);
             hctx[NORD + 4] = h32(std::min<uint32_t>(col, 255) << 8 | c, 3);
+            // markup state: inside [[link]], {{template}}, <tag>; kind of line by its first byte
+            {
+                const uint8_t p1 = hn >= 2 ? hist[hn - 2] : 0;
+                if (c == '[' && p1 == '[') in_link = 1;
+                else if (c == ']' && p1 == ']') in_link = 0;
+                if (c == '{' && p1 == '{') ++in_tmpl;
+                else if (c == '}' && p1 == '}' && in_tmpl > 0) --in_tmpl;
+                if (c == '<') in_tag = 1;
+                else if (c == '>') in_tag = 0;
+                if (col == 1) {
+                    line_kind = c == '=' ? 1 : c == '*' ? 2 : c == '#' ? 3 : c == '|' ? 4 : c == ':' ? 5 : c == ' ' ? 6 : 7;
+                } else if (c == '\n') {
+                    line_kind = 0;
+                }
+            }
+            hctx[NORD + 5] = h32(h32(word + 0x31415926u, word1), word2);
+            hctx[NORD + 6] = h32(uint32_t(mstate()) << 16 | (c4 & 0xFFFF), 4);
+            {
+                uint32_t h8 = 0, h12 = 0;
+                for (int i = 1; i <= 12; ++i) {
+                    const uint32_t b = hn >= size_t(i) ? hist[hn - size_t(i)] : 0;
+                    if (i <= 8) h8 = h32(h8, b + 0x100u);
+                    h12 = h32(h12, b + 0x200u);
+                }
+                hctx[NORD + 7] = h8;
+                hctx[NORD + 8] = h12;
+            }
+            hctx[NORD + 9] = h32(word1 + 0x2718281u, c4 & 0xFFFF);
             // match model
             const size_t n = hist.size();
             if (mlen > 0) {

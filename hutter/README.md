@@ -50,5 +50,30 @@ computation per byte fits in the prize's 50-hour budget.
 Target: under 99,420,425 bytes for enwik9 including the decompressor, i.e.
 under about 9.9% of the input.
 
-Next: Wikipedia-specific preprocessing (word dictionary, capitalization flags,
-markup and entity handling), then heavier models using the time budget.
+## Round 2 (first 10 MB of enwik9, measured one change at a time)
+
+| change | size |
+|---|---|
+| stage 1 model | 2,132,403 |
+| preprocessing: entities `&quot; &lt; &gt; &amp;` as single bytes (`wpre.py`) | 2,131,230 |
+| preprocessing: + capitalization flags | 2,133,219 (worse; not used) |
+| preprocessing: + 9,224-word dictionary | 2,129,173 + 33,972 dictionary (worse overall; not used) |
+| model: three-word context, markup-state context ([[link]], {{template}}, <tag>, kind of line), orders 8 and 12, previous word + 2 bytes, markup-state mixer | 2,091,891 |
+| model: fast probability adapts in one step (shift 1), confidence input from slot counts, third probability map, count limit 500 | **2,057,820** |
+| RZN integral neural network (`rzn.hpp`, `-DRZN=1`), rule as specified | 2 MB test: 447,407 vs 447,003 without (worse) |
+| RZN with output credit by agreement (`-DRZN_CREDIT=1`) | 2 MB: 446,666 (better); 10 MB: 2,059,274 (worse), 4.6x slower; off |
+
+The RZN network learns (its own sign prediction is right 59.5% of the time
+against 48.4% for repeating the last bit), but the other models already
+capture what it finds. Its reward rule strengthens every firing neuron when
+the prediction is right, including neurons that pushed the wrong way, so it
+cannot single out the useful ones.
+
+Round 2 on enwik8 (entities transformed, 98,117,386 bytes in):
+**19,183,000 bytes**, against 19,935,295 for stage 1 (3.8% smaller).
+Compress 1,228 s, decompress 1,205 s, about 2 GB RAM; round trip exact back
+to the original enwik8.
+
+The capitalization and dictionary transforms help compressors whose models
+are built around them; this model already folds case in its word contexts
+and finds long repeats with its match model.
