@@ -77,3 +77,6 @@ jobs:
 
           # Test 5: 1-Bit Sparse Tables, .bdb Persistence & 2D/Video/3D/4D Cross-Modal Search
           $BIN demo-media
+
+        - name: Run unit tests
+        run: ctest --test-dir build -C Release --output-on-failure
