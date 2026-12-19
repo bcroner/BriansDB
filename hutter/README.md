@@ -69,6 +69,30 @@ capture what it finds. Its reward rule strengthens every firing neuron when
 the prediction is right, including neurons that pushed the wrong way, so it
 cannot single out the useful ones.
 
+### RZN trained by gradient descent (`rzn_gd.hpp`, `-DRZNGD=1`)
+
+The RZN network is used as a second-layer mixer. Its inputs are every
+model's prediction, the three mixer outputs and the bit position. Its output
+logit goes into the final mixer as a fifth input. Kept from RZN: integer weights,
+sparse links (12 per source), each input fed to a positive half and a
+negative half whose signs never flip, rewiring a link to a new neuron when
+its weight is pushed past zero, and periodic decay. Changed: weights move by
+gradient steps on the coding loss instead of fixed reward and disincentive
+steps, and decay is 1/256 every 2^20 bits instead of halving.
+
+| variant (10 MB slice unless noted) | size |
+|---|---|
+| backpropagation through firing neurons (`Net`) | 0.5 MB: 120,167 to 120,576 vs 120,038 without (worse at every rate tried) |
+| each neuron trained on its own prediction error, output mixes them (`LocalNet`, default) | 0.5 MB: 118,959 (0.9% smaller) |
+| `LocalNet`, 64 neurons, rates 2^-16 / 2^-14 | **2,053,275** vs 2,057,820 (0.22% smaller); round trip exact |
+| `LocalNet`, 256 neurons | 2,055,155 |
+
+Training each neuron on its own error works where backpropagation does not:
+with backpropagation, the output weights keep driving the hidden layer to
+saturation. The gain is largest early in the file and shrinks as the linear
+mixers adapt. It costs about 5 to 6 times the run time (531 s vs 88 s for
+10 MB), which is still under the prize limit for enwik9.
+
 Round 2 on enwik8 (entities transformed, 98,117,386 bytes in):
 **19,183,000 bytes**, against 19,935,295 for stage 1 (3.8% smaller).
 Compress 1,228 s, decompress 1,205 s, about 2 GB RAM; round trip exact back

@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "rzn.hpp"
+#include "rzn_gd.hpp"
 
 #ifndef LIMHI
 #define LIMHI 500
@@ -34,6 +35,24 @@
 #endif
 #ifndef RZN
 #define RZN 0
+#endif
+#ifndef RZNGD
+#define RZNGD 0
+#endif
+#ifndef RZNGD_STATS
+#define RZNGD_STATS 0
+#endif
+#ifndef RZNGD_LOCAL
+#define RZNGD_LOCAL 1
+#endif
+#ifndef RZNGD_H
+#define RZNGD_H 64
+#endif
+#ifndef RZNGD_LRI
+#define RZNGD_LRI 16
+#endif
+#ifndef RZNGD_LRO
+#define RZNGD_LRO 14
 #endif
 #ifndef RZN_H
 #define RZN_H 96
@@ -178,6 +197,16 @@ struct Predictor {
     uint32_t c4 = 0, word = 0, word1 = 0;
     int c0 = 1, bitpos = 0;
     Mixer mx, mx2, mx3, mfinal;
+#if RZNGD
+    static constexpr int GD_IN = (2 + CONF) * NT + 2 + 3 * RZN + 3 + 8;
+#if RZNGD_LOCAL
+    rzngd::LocalNet gd{GD_IN, RZNGD_H, 777, RZNGD_LRI, RZNGD_LRO};
+#else
+    rzngd::Net gd{GD_IN, RZNGD_H, 777, RZNGD_LRI, RZNGD_LRO};
+#endif
+    int gd_in[GD_IN] = {0};
+    int gd_p = 2048;
+#endif
 #if RZN
     static constexpr int RZN_IN = 64;
     rzn::Net net{RZN_IN, RZN_H, RZN_L, 12345};
@@ -191,10 +220,14 @@ struct Predictor {
     int pr = 2048, pmix = 2048;
     static constexpr int MINLEN = 7;
 
-    Predictor() : run(64 * 2, 1u << 31), mtab(1u << 22), mx((2 + CONF) * NT + 2 + 3 * RZN, 256 * 3), mx2((2 + CONF) * NT + 2 + 3 * RZN, 256 * 256), mx3((2 + CONF) * NT + 2 + 3 * RZN, 256 * 64), mfinal(4, 256), a1(256), a2(65536), a3(1 << 16) {
+    static int sq(int d) { return squash(d); }
+    Predictor() : run(64 * 2, 1u << 31), mtab(1u << 22), mx((2 + CONF) * NT + 2 + 3 * RZN, 256 * 3), mx2((2 + CONF) * NT + 2 + 3 * RZN, 256 * 256), mx3((2 + CONF) * NT + 2 + 3 * RZN, 256 * 64), mfinal(4 + RZNGD, 256), a1(256), a2(65536), a3(1 << 16) {
         for (auto& t : tbl) t.assign(1u << TBITS, 1u << 31);
         for (auto& t : fast) t.assign(1u << TBITS, 32768);
         hist.reserve(1 << 20);
+#if RZNGD && RZNGD_LOCAL
+        gd.set_squash(&Predictor::sq);
+#endif
         compute_idx();
     }
 
@@ -269,6 +302,20 @@ struct Predictor {
         mfinal.add(stretch(q1));
         mfinal.add(stretch(q2));
         mfinal.add(stretch(q3));
+#if RZNGD
+        {   // RZN-GD sees every model's prediction, the three mixers and the bit position
+            int k = 0;
+            for (int i = 0; i < mx.nx; ++i) gd_in[k++] = mx.x[size_t(i)];
+            gd_in[k++] = stretch(q1);
+            gd_in[k++] = stretch(q2);
+            gd_in[k++] = stretch(q3);
+            for (int b = 0; b < 8; ++b) gd_in[k++] = b == bitpos ? 256 : 0;
+            while (k < GD_IN) gd_in[k++] = 0;
+            const int zr = gd.forward(gd_in);
+            gd_p = squash(zr);
+            mfinal.add(zr);
+        }
+#endif
         mfinal.add(256);
         pmix = mfinal.mix(c0);
         const int p1 = a1.pp(pmix, c0);
@@ -301,6 +348,20 @@ struct Predictor {
         net.learn(bit);
         slot_update(rtbl[ridx], bit, 500);
         rfast[ridx] = uint16_t(int(rfast[ridx]) + (((bit ? 65535 : 0) - int(rfast[ridx])) >> 1));
+#endif
+#if RZNGD
+#if RZNGD_STATS
+        {   static double lg = 0, lm = 0, az = 0; static uint64_t nb = 0;
+            const int pg = bit ? gd_p : 4096 - gd_p, pm = bit ? pmix : 4096 - pmix;
+            lg -= std::log2(std::max(1, pg) / 4096.0); lm -= std::log2(std::max(1, pm) / 4096.0); az += std::abs(stretch(gd_p)); ++nb;
+            if ((nb & ((1u << 22) - 1)) == 0) std::fprintf(stderr, "bits/bit: RZN-GD %.4f  mixers %.4f  mean|logit| %.0f\n", lg / nb, lm / nb, az / nb);
+        }
+#endif
+#if RZNGD_LOCAL
+        gd.learn(bit, gd_p);
+#else
+        gd.learn((bit << 12) - gd_p);
+#endif
 #endif
         mx.update(bit, 7);
         mx2.update(bit, 7);
