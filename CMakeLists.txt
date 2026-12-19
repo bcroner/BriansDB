@@ -17,3 +17,10 @@ add_executable(igdc
     src/main.cpp
     src/igdc_engine.cpp
 )
+
+# Tests: lossless round-trips, media database persistence, search consistency.
+enable_testing()
+foreach(test_name roundtrip_test media_db_test search_order_test)
+    add_executable(${test_name} tests/${test_name}.cpp src/igdc_engine.cpp)
+    add_test(NAME ${test_name} COMMAND ${test_name})
+endforeach()

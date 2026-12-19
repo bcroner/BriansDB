@@ -1,6 +1,7 @@
 #pragma once
 
 #include "igdc.hpp"
+#include "shape_match.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -205,23 +206,25 @@ inline std::vector<uint8_t> render_lossy_triangles(const TriangleImageArchive& a
     return canvas;
 }
 
+// Similarity of two triangle indexes in [0, 1], independent of shape order
+// (see shape_match.hpp). Per-pair similarity is unchanged: position, scale and
+// color differences, each roughly normalized to [0, 1].
 inline double compare_triangle_indices(const TriangleImageArchive& q,
                                        const TriangleImageArchive& c,
                                        size_t top_k = 16) {
-    const size_t n = std::min({top_k, q.triangles.size(), c.triangles.size()});
-    if (n == 0) return 0.0;
-    double sim = 0.0;
-    for (size_t i = 0; i < n; ++i) {
-        const auto& a = q.triangles[i];
-        const auto& b = c.triangles[i];
+    auto key = [](const RightTriangle45& t) {
+        return std::make_tuple(-t.scale, t.ty, t.tx, t.rotation_rad, t.r, t.g, t.b,
+                               t.start_frame, t.end_frame);
+    };
+    auto sim = [](const RightTriangle45& a, const RightTriangle45& b) {
         const double dp = std::hypot(a.tx - b.tx, a.ty - b.ty) * 0.5;
         const double ds = std::abs(a.scale - b.scale);
         const double dc = (std::abs(int(a.r) - int(b.r)) +
                            std::abs(int(a.g) - int(b.g)) +
                            std::abs(int(a.b) - int(b.b))) / 765.0;
-        sim += 1.0 - std::min(1.0, (dp + ds + dc) / 3.0);
-    }
-    return sim / double(n);
+        return 1.0 - std::min(1.0, (dp + ds + dc) / 3.0);
+    };
+    return match_shapes(q.triangles, c.triangles, top_k, key, sim);
 }
 
 } // namespace igdc

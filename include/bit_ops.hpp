@@ -123,35 +123,34 @@ inline int64_t evaluate_swap_gain_fast(const std::vector<uint64_t>& words,
     const uint64_t start_b = start_a + block_bits;
     const uint64_t end_b   = start_b + block_bits;
 
+    // A swap only changes anything if the pair [start_a, end_b) straddles the
+    // zero/one boundary at zero_count.
     if (end_b <= zero_count || start_a >= zero_count) {
         return 0;
     }
 
-    const uint64_t a_zero_end = std::min(start_b, zero_count);
-    const uint64_t ones_a_in_zero_zone = pop_table.count_ones_range(words, start_a, a_zero_end);
+    // Exact gain: the drop in the number of 1-bits inside the zero zone
+    // [0, zero_count) caused by swapping block A with block B. This count is the
+    // number of misplaced bit pairs, a non-negative integer, so a loop that
+    // only accepts swaps with gain > 0 always terminates.
+    const uint64_t before = pop_table.count_ones_range(words, start_a, zero_count);
 
-    uint64_t ones_b_in_zero_zone = 0;
-    if (start_b < zero_count) {
-        const uint64_t b_zero_end = std::min(end_b, zero_count);
-        ones_b_in_zero_zone = pop_table.count_ones_range(words, start_b, b_zero_end);
+    // After the swap, positions [start_a, start_b) hold the old bits of B.
+    // Old bit q (in B) lands at q - block_bits, which is in the zero zone when
+    // q < zero_count + block_bits.
+    const uint64_t b_moved_end = std::min(end_b, zero_count + block_bits);
+    const uint64_t after_from_b = pop_table.count_ones_range(words, start_b, b_moved_end);
+
+    // Positions [start_b, end_b) hold the old bits of A. Old bit q (in A) lands
+    // at q + block_bits, which is in the zero zone when q < zero_count - block_bits.
+    uint64_t after_from_a = 0;
+    if (zero_count > block_bits) {
+        const uint64_t a_moved_end = std::min(start_b, zero_count - block_bits);
+        after_from_a = pop_table.count_ones_range(words, start_a, a_moved_end);
     }
 
-    const uint64_t b_one_start = std::max(start_b, zero_count);
-    const uint64_t ones_b_in_one_zone = (end_b > b_one_start)
-        ? pop_table.count_ones_range(words, b_one_start, end_b)
-        : 0ULL;
-
-    const uint64_t a_one_start = std::max(start_a, zero_count);
-    const uint64_t ones_a_in_one_zone = (start_b > a_one_start)
-        ? pop_table.count_ones_range(words, a_one_start, start_b)
-        : 0ULL;
-
-    const int64_t delta_zero_zone = static_cast<int64_t>(ones_a_in_zero_zone)
-                                  - static_cast<int64_t>(ones_b_in_zero_zone);
-    const int64_t delta_one_zone  = static_cast<int64_t>(ones_b_in_one_zone)
-                                  - static_cast<int64_t>(ones_a_in_one_zone);
-
-    return delta_zero_zone + delta_one_zone;
+    return static_cast<int64_t>(before) -
+           static_cast<int64_t>(after_from_b + after_from_a);
 }
 
 } // namespace igdc

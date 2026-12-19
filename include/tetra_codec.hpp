@@ -1,6 +1,7 @@
 #pragma once
 
 #include "tetra_math.hpp"
+#include "shape_match.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -25,18 +26,27 @@ inline TetraSceneArchive encode_lossy_4d_tetras(const std::vector<std::vector<ui
     const size_t budget = std::max<size_t>(sizeof(RegularTetrahedron3D) * 4,
                                            size_t((vox * 4 * frames) / std::max(1.0f, target_ratio)));
     const size_t max_tetras = budget / sizeof(RegularTetrahedron3D);
+    // Split the budget evenly so every frame is indexed; otherwise frame 0
+    // can consume the whole budget and later frames cannot be searched.
+    const size_t per_frame = std::max<size_t>(1, max_tetras / frames);
+    std::vector<size_t> used(frames, 0);
+    auto frame_full = [&](uint16_t f) { return used[f] >= per_frame; };
+    auto all_full = [&]() {
+        for (uint16_t f = 0; f < frames; ++f) if (!frame_full(f)) return false;
+        return true;
+    };
 
     std::vector<std::vector<uint8_t>> canvas(frames, std::vector<uint8_t>(vox * 4, 0));
     const float ix = 2.0f / float(dx), iy = 2.0f / float(dy), iz = 2.0f / float(dz);
     float scale = 0.85f;
 
-    while (out.tetras.size() < max_tetras && scale >= 0.08f) {
+    while (!all_full() && scale >= 0.08f) {
         const float step = std::max(0.25f, scale * 0.9f);
-        for (uint16_t f = 0; f < frames && out.tetras.size() < max_tetras; ++f) {
+        for (uint16_t f = 0; f < frames; ++f) {
             const auto& vol = vols[f];
-            for (float tz = -0.8f; tz <= 0.8f && out.tetras.size() < max_tetras; tz += step) {
-                for (float ty = -0.8f; ty <= 0.8f && out.tetras.size() < max_tetras; ty += step) {
-                    for (float tx = -0.8f; tx <= 0.8f && out.tetras.size() < max_tetras; tx += step) {
+            for (float tz = -0.8f; tz <= 0.8f && !frame_full(f); tz += step) {
+                for (float ty = -0.8f; ty <= 0.8f && !frame_full(f); ty += step) {
+                    for (float tx = -0.8f; tx <= 0.8f && !frame_full(f); tx += step) {
                         RegularTetrahedron3D c{tx, ty, tz, 0.0f, 0.0f, 0.0f, scale, 0, 0, 0, 0, f, f};
                         detail3d::Vec3 v[4];
                         detail3d::get_tetra_vertices(c, v);
@@ -98,6 +108,7 @@ inline TetraSceneArchive encode_lossy_4d_tetras(const std::vector<std::vector<ui
                                 }
                             }
                             out.tetras.push_back(c);
+                            ++used[f];
                         }
                     }
                 }
@@ -108,22 +119,23 @@ inline TetraSceneArchive encode_lossy_4d_tetras(const std::vector<std::vector<ui
     return out;
 }
 
+// Similarity of two tetrahedron indexes in [0, 1], independent of shape order
+// (see shape_match.hpp). Per-pair similarity is unchanged.
 inline double compare_tetra_indices(const TetraSceneArchive& q,
                                     const TetraSceneArchive& c,
                                     size_t top_k = 16) {
-    const size_t n = std::min({top_k, q.tetras.size(), c.tetras.size()});
-    if (n == 0) return 0.0;
-    double sim = 0.0;
-    for (size_t i = 0; i < n; ++i) {
-        const auto& a = q.tetras[i];
-        const auto& b = c.tetras[i];
+    auto key = [](const RegularTetrahedron3D& t) {
+        return std::make_tuple(-t.scale, t.tz, t.ty, t.tx, t.rx, t.ry, t.rz,
+                               t.r, t.g, t.b, t.a, t.start_frame, t.end_frame);
+    };
+    auto sim = [](const RegularTetrahedron3D& a, const RegularTetrahedron3D& b) {
         const double dp = std::hypot(a.tx - b.tx, a.ty - b.ty, a.tz - b.tz) * 0.35;
         const double ds = std::abs(a.scale - b.scale);
         const double dc = (std::abs(int(a.r) - int(b.r)) + std::abs(int(a.g) - int(b.g)) +
                            std::abs(int(a.b) - int(b.b)) + std::abs(int(a.a) - int(b.a))) / 1020.0;
-        sim += 1.0 - std::min(1.0, (dp + ds + dc) / 3.0);
-    }
-    return sim / double(n);
+        return 1.0 - std::min(1.0, (dp + ds + dc) / 3.0);
+    };
+    return match_shapes(q.tetras, c.tetras, top_k, key, sim);
 }
 
 } // namespace igdc

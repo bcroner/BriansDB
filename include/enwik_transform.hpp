@@ -76,6 +76,35 @@ inline std::vector<uint8_t> detokenize_xml(std::span<const uint8_t> in) {
     return out;
 }
 
+// Sorts the n cyclic rotations of blk lexicographically, breaking ties between
+// identical rotations by starting index. Prefix doubling: O(n log^2 n), and the
+// same order as a direct comparison of whole rotations.
+inline std::vector<uint32_t> sort_rotations(const uint8_t* blk, size_t n) {
+    std::vector<uint32_t> sa(n), rank(n), tmp(n);
+    std::iota(sa.begin(), sa.end(), 0);
+    for (size_t i = 0; i < n; ++i) rank[i] = blk[i];
+    for (size_t len = 1;; len <<= 1) {
+        auto key2 = [&](uint32_t i) { return rank[(i + len) % n]; };
+        auto less = [&](uint32_t a, uint32_t b) {
+            if (rank[a] != rank[b]) return rank[a] < rank[b];
+            return key2(a) < key2(b);
+        };
+        std::sort(sa.begin(), sa.end(), less);
+        tmp[sa[0]] = 0;
+        for (size_t i = 1; i < n; ++i) {
+            tmp[sa[i]] = tmp[sa[i - 1]] + (less(sa[i - 1], sa[i]) ? 1U : 0U);
+        }
+        rank.swap(tmp);
+        if (rank[sa[n - 1]] == n - 1 || len >= n) break;
+    }
+    // Identical rotations keep equal ranks: order them by index.
+    std::stable_sort(sa.begin(), sa.end(), [&](uint32_t a, uint32_t b) {
+        if (rank[a] != rank[b]) return rank[a] < rank[b];
+        return a < b;
+    });
+    return sa;
+}
+
 // Forward Block-Wise BWT + Move-To-Front (MTF)
 inline std::vector<uint8_t> forward_bwt_mtf(std::span<const uint8_t> in) {
     std::vector<uint8_t> out;
@@ -88,18 +117,7 @@ inline std::vector<uint8_t> forward_bwt_mtf(std::span<const uint8_t> in) {
         const size_t n = std::min(kBwtBlockSize, in.size() - offset);
         const uint8_t* blk = in.data() + offset;
 
-        std::vector<uint32_t> sa(n);
-        std::iota(sa.begin(), sa.end(), 0);
-
-        std::sort(sa.begin(), sa.end(), [&](uint32_t a, uint32_t b) {
-            if (a == b) return false;
-            for (size_t k = 0; k < n; ++k) {
-                const uint8_t ca = blk[(a + k) % n];
-                const uint8_t cb = blk[(b + k) % n];
-                if (ca != cb) return ca < cb;
-            }
-            return a < b;
-        });
+        std::vector<uint32_t> sa = sort_rotations(blk, n);
 
         uint32_t primary_idx = 0;
         for (uint32_t i = 0; i < n; ++i) {

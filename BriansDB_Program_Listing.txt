@@ -1,0 +1,2416 @@
+================================================================================
+FILE: include/bit_ops.hpp
+================================================================================
+     1	#pragma once
+     2	
+     3	#include <algorithm>
+     4	#include <bit>
+     5	#include <cstdint>
+     6	#include <utility>
+     7	#include <vector>
+     8	
+     9	namespace igdc {
+    10	
+    11	inline uint64_t get_bit(const std::vector<uint64_t>& words, uint64_t idx) {
+    12	    return (words[idx >> 6] >> (idx & 63ULL)) & 1ULL;
+    13	}
+    14	
+    15	inline void set_bit(std::vector<uint64_t>& words, uint64_t idx, uint64_t val) {
+    16	    const uint64_t w = idx >> 6;
+    17	    const uint64_t b = idx & 63ULL;
+    18	    words[w] = (words[w] & ~(1ULL << b)) | ((val & 1ULL) << b);
+    19	}
+    20	
+    21	inline std::pair<uint64_t, uint64_t> find_active_bounds(const std::vector<uint64_t>& words, uint64_t total_bits) {
+    22	    uint64_t first_one = total_bits;
+    23	    for (size_t w = 0; w < words.size(); ++w) {
+    24	        if (words[w] != 0ULL) {
+    25	            first_one = (static_cast<uint64_t>(w) << 6) + static_cast<uint64_t>(std::countr_zero(words[w]));
+    26	            break;
+    27	        }
+    28	    }
+    29	
+    30	    uint64_t last_zero = 0;
+    31	    for (size_t w = words.size(); w > 0; --w) {
+    32	        const uint64_t inv = ~words[w - 1];
+    33	        if (inv != 0ULL) {
+    34	            const uint64_t highest_zero_in_word = 63ULL - static_cast<uint64_t>(std::countl_zero(inv));
+    35	            last_zero = (static_cast<uint64_t>(w - 1) << 6) + highest_zero_in_word;
+    36	            break;
+    37	        }
+    38	    }
+    39	
+    40	    return {first_one, last_zero};
+    41	}
+    42	
+    43	struct PrefixPopcount {
+    44	    std::vector<uint64_t> prefix;
+    45	
+    46	    void build(const std::vector<uint64_t>& words) {
+    47	        prefix.resize(words.size() + 1);
+    48	        prefix[0] = 0;
+    49	        for (size_t i = 0; i < words.size(); ++i) {
+    50	            prefix[i + 1] = prefix[i] + static_cast<uint64_t>(std::popcount(words[i]));
+    51	        }
+    52	    }
+    53	
+    54	    void update_range(const std::vector<uint64_t>& words, size_t word_start, size_t word_end) {
+    55	        for (size_t i = word_start; i < word_end; ++i) {
+    56	            prefix[i + 1] = prefix[i] + static_cast<uint64_t>(std::popcount(words[i]));
+    57	        }
+    58	    }
+    59	
+    60	    inline uint64_t count_ones_before(const std::vector<uint64_t>& words, uint64_t bit_pos) const {
+    61	        const size_t w = static_cast<size_t>(bit_pos >> 6);
+    62	        const uint64_t rem = bit_pos & 63ULL;
+    63	        uint64_t total = prefix[w];
+    64	        if (rem > 0 && w < words.size()) {
+    65	            const uint64_t mask = (1ULL << rem) - 1ULL;
+    66	            total += static_cast<uint64_t>(std::popcount(words[w] & mask));
+    67	        }
+    68	        return total;
+    69	    }
+    70	
+    71	    inline uint64_t count_ones_range(const std::vector<uint64_t>& words,
+    72	                                     uint64_t start_bit,
+    73	                                     uint64_t end_bit) const {
+    74	        if (end_bit <= start_bit) return 0;
+    75	        return count_ones_before(words, end_bit) - count_ones_before(words, start_bit);
+    76	    }
+    77	};
+    78	
+    79	inline void swap_adjacent_blocks(std::vector<uint64_t>& words,
+    80	                                 PrefixPopcount* pop_table,
+    81	                                 uint32_t k,
+    82	                                 uint32_t block_idx) {
+    83	    const uint64_t block_bits = 1ULL << k;
+    84	    const uint64_t start_a = static_cast<uint64_t>(block_idx) * block_bits;
+    85	    const uint64_t start_b = start_a + block_bits;
+    86	    const uint64_t end_b   = start_b + block_bits;
+    87	
+    88	    if (k >= 6) {
+    89	        const size_t word_count = static_cast<size_t>(block_bits >> 6);
+    90	        const size_t word_a = static_cast<size_t>(start_a >> 6);
+    91	        const size_t word_b = static_cast<size_t>(start_b >> 6);
+    92	        for (size_t i = 0; i < word_count; ++i) {
+    93	            std::swap(words[word_a + i], words[word_b + i]);
+    94	        }
+    95	        if (pop_table) {
+    96	            pop_table->update_range(words, word_a, static_cast<size_t>(end_b >> 6));
+    97	        }
+    98	        return;
+    99	    }
+   100	
+   101	    for (uint64_t offset = 0; offset < block_bits; ++offset) {
+   102	        const uint64_t bit_a = get_bit(words, start_a + offset);
+   103	        const uint64_t bit_b = get_bit(words, start_b + offset);
+   104	        if (bit_a != bit_b) {
+   105	            set_bit(words, start_a + offset, bit_b);
+   106	            set_bit(words, start_b + offset, bit_a);
+   107	        }
+   108	    }
+   109	    if (pop_table) {
+   110	        const size_t w_start = static_cast<size_t>(start_a >> 6);
+   111	        const size_t w_end   = static_cast<size_t>((end_b + 63ULL) >> 6);
+   112	        pop_table->update_range(words, w_start, w_end);
+   113	    }
+   114	}
+   115	
+   116	inline int64_t evaluate_swap_gain_fast(const std::vector<uint64_t>& words,
+   117	                                       const PrefixPopcount& pop_table,
+   118	                                       uint32_t k,
+   119	                                       uint32_t block_idx,
+   120	                                       uint64_t zero_count) {
+   121	    const uint64_t block_bits = 1ULL << k;
+   122	    const uint64_t start_a = static_cast<uint64_t>(block_idx) * block_bits;
+   123	    const uint64_t start_b = start_a + block_bits;
+   124	    const uint64_t end_b   = start_b + block_bits;
+   125	
+   126	    if (end_b <= zero_count || start_a >= zero_count) {
+   127	        return 0;
+   128	    }
+   129	
+   130	    const uint64_t a_zero_end = std::min(start_b, zero_count);
+   131	    const uint64_t ones_a_in_zero_zone = pop_table.count_ones_range(words, start_a, a_zero_end);
+   132	
+   133	    uint64_t ones_b_in_zero_zone = 0;
+   134	    if (start_b < zero_count) {
+   135	        const uint64_t b_zero_end = std::min(end_b, zero_count);
+   136	        ones_b_in_zero_zone = pop_table.count_ones_range(words, start_b, b_zero_end);
+   137	    }
+   138	
+   139	    const uint64_t b_one_start = std::max(start_b, zero_count);
+   140	    const uint64_t ones_b_in_one_zone = (end_b > b_one_start)
+   141	        ? pop_table.count_ones_range(words, b_one_start, end_b)
+   142	        : 0ULL;
+   143	
+   144	    const uint64_t a_one_start = std::max(start_a, zero_count);
+   145	    const uint64_t ones_a_in_one_zone = (start_b > a_one_start)
+   146	        ? pop_table.count_ones_range(words, a_one_start, start_b)
+   147	        : 0ULL;
+   148	
+   149	    const int64_t delta_zero_zone = static_cast<int64_t>(ones_a_in_zero_zone)
+   150	                                  - static_cast<int64_t>(ones_b_in_zero_zone);
+   151	    const int64_t delta_one_zone  = static_cast<int64_t>(ones_b_in_one_zone)
+   152	                                  - static_cast<int64_t>(ones_a_in_one_zone);
+   153	
+   154	    return delta_zero_zone + delta_one_zone;
+   155	}
+   156	
+   157	} // namespace igdc
+
+================================================================================
+FILE: include/bit_vector.hpp
+================================================================================
+     1	#pragma once
+     2	
+     3	#include <bit>
+     4	#include <cstdint>
+     5	#include <span>
+     6	#include <vector>
+     7	
+     8	namespace igdc {
+     9	
+    10	struct BitStats {
+    11	    uint64_t original_bit_length = 0;
+    12	    uint64_t padded_bit_length   = 0;
+    13	    uint64_t zero_count          = 0;
+    14	    uint64_t one_count           = 0; // Original count of 1s before padding
+    15	    uint64_t padded_ones_added   = 0;
+    16	};
+    17	
+    18	struct PreparedBitVector {
+    19	    std::vector<uint64_t> words; // 64-bit packed representation, power-of-2 bit length
+    20	    BitStats stats;
+    21	};
+    22	
+    23	inline PreparedBitVector prepare_bit_vector(std::span<const uint8_t> input) {
+    24	    PreparedBitVector result;
+    25	    const uint64_t orig_bits = input.size() * 8ULL;
+    26	    result.stats.original_bit_length = orig_bits;
+    27	
+    28	    if (orig_bits == 0) {
+    29	        return result;
+    30	    }
+    31	
+    32	    // 1. Count 0s and 1s across the input bit vector
+    33	    uint64_t ones = 0;
+    34	    for (uint8_t byte : input) {
+    35	        ones += static_cast<uint64_t>(std::popcount(byte));
+    36	    }
+    37	    result.stats.one_count  = ones;
+    38	    result.stats.zero_count = orig_bits - ones;
+    39	
+    40	    // 2. Pad with 1s up to the next perfect power of 2
+    41	    const uint64_t target_bits = std::bit_ceil(orig_bits);
+    42	    const uint64_t pad_bits    = target_bits - orig_bits;
+    43	
+    44	    result.stats.padded_bit_length = target_bits;
+    45	    result.stats.padded_ones_added = pad_bits;
+    46	
+    47	    const size_t num_words = static_cast<size_t>((target_bits + 63ULL) / 64ULL);
+    48	    result.words.resize(num_words, ~0ULL); // Pre-fill all bits with 1s
+    49	
+    50	    // Copy original bytes into 64-bit words (preserving trailing 1-padding)
+    51	    for (size_t i = 0; i < input.size(); ++i) {
+    52	        const size_t word_idx = i / 8;
+    53	        const size_t bit_shift = (i % 8) * 8;
+    54	        const uint64_t mask = ~(0xFFULL << bit_shift);
+    55	        result.words[word_idx] = (result.words[word_idx] & mask) |
+    56	                                 (static_cast<uint64_t>(input[i]) << bit_shift);
+    57	    }
+    58	
+    59	    return result;
+    60	}
+    61	
+    62	} // namespace igdc
+
+================================================================================
+FILE: include/db_serializer.hpp
+================================================================================
+     1	#pragma once
+     2	
+     3	#include "igdc.hpp"
+     4	#include "sparse_bit_table.hpp"
+     5	#include "triangle_codec.hpp"
+     6	#include "tetra_codec.hpp"
+     7	#include <cstdint>
+     8	#include <cstring>
+     9	#include <fstream>
+    10	#include <span>
+    11	#include <stdexcept>
+    12	#include <string>
+    13	#include <vector>
+    14	
+    15	namespace igdc::db_io {
+    16	
+    17	template <typename T>
+    18	inline void write_pod(std::ofstream& out, const T& val) {
+    19	    out.write(reinterpret_cast<const char*>(&val), sizeof(T));
+    20	}
+    21	
+    22	template <typename T>
+    23	inline T read_pod(std::ifstream& in) {
+    24	    T val{};
+    25	    if (!in.read(reinterpret_cast<char*>(&val), sizeof(T))) {
+    26	        throw std::runtime_error("Unexpected EOF reading .bdb database file");
+    27	    }
+    28	    return val;
+    29	}
+    30	
+    31	inline void write_blob(std::ofstream& out, std::span<const uint8_t> data) {
+    32	    const uint32_t sz = static_cast<uint32_t>(data.size());
+    33	    write_pod(out, sz);
+    34	    if (sz > 0) {
+    35	        out.write(reinterpret_cast<const char*>(data.data()), sz);
+    36	    }
+    37	}
+    38	
+    39	inline std::vector<uint8_t> read_blob(std::ifstream& in) {
+    40	    const uint32_t sz = read_pod<uint32_t>(in);
+    41	    std::vector<uint8_t> buf(sz);
+    42	    if (sz > 0 && !in.read(reinterpret_cast<char*>(buf.data()), sz)) {
+    43	        throw std::runtime_error("Truncated blob in .bdb database file");
+    44	    }
+    45	    return buf;
+    46	}
+    47	
+    48	inline void write_tri_archive(std::ofstream& out, const TriangleImageArchive& arch) {
+    49	    write_pod(out, arch.orig_width);
+    50	    write_pod(out, arch.orig_height);
+    51	    write_pod(out, arch.frame_count);
+    52	    const size_t raw_bytes = arch.triangles.size() * sizeof(RightTriangle45);
+    53	    const auto* ptr = reinterpret_cast<const uint8_t*>(arch.triangles.data());
+    54	    write_blob(out, igdc::compress(std::span<const uint8_t>(ptr, raw_bytes), StreamType::Database));
+    55	}
+    56	
+    57	inline TriangleImageArchive read_tri_archive(std::ifstream& in) {
+    58	    TriangleImageArchive arch;
+    59	    arch.orig_width = read_pod<uint32_t>(in);
+    60	    arch.orig_height = read_pod<uint32_t>(in);
+    61	    arch.frame_count = read_pod<uint16_t>(in);
+    62	    std::vector<uint8_t> raw = igdc::decompress(read_blob(in));
+    63	    arch.triangles.resize(raw.size() / sizeof(RightTriangle45));
+    64	    if (!raw.empty()) {
+    65	        std::memcpy(arch.triangles.data(), raw.data(), raw.size());
+    66	    }
+    67	    return arch;
+    68	}
+    69	
+    70	inline void write_tetra_archive(std::ofstream& out, const TetraSceneArchive& arch) {
+    71	    write_pod(out, arch.orig_x);
+    72	    write_pod(out, arch.orig_y);
+    73	    write_pod(out, arch.orig_z);
+    74	    write_pod(out, arch.frame_count);
+    75	    const size_t raw_bytes = arch.tetras.size() * sizeof(RegularTetrahedron3D);
+    76	    const auto* ptr = reinterpret_cast<const uint8_t*>(arch.tetras.data());
+    77	    write_blob(out, igdc::compress(std::span<const uint8_t>(ptr, raw_bytes), StreamType::Database));
+    78	}
+    79	
+    80	inline TetraSceneArchive read_tetra_archive(std::ifstream& in) {
+    81	    TetraSceneArchive arch;
+    82	    arch.orig_x = read_pod<uint32_t>(in);
+    83	    arch.orig_y = read_pod<uint32_t>(in);
+    84	    arch.orig_z = read_pod<uint32_t>(in);
+    85	    arch.frame_count = read_pod<uint16_t>(in);
+    86	    std::vector<uint8_t> raw = igdc::decompress(read_blob(in));
+    87	    arch.tetras.resize(raw.size() / sizeof(RegularTetrahedron3D));
+    88	    if (!raw.empty()) {
+    89	        std::memcpy(arch.tetras.data(), raw.data(), raw.size());
+    90	    }
+    91	    return arch;
+    92	}
+    93	
+    94	} // namespace igdc::db_io
+
+================================================================================
+FILE: include/enwik_transform.hpp
+================================================================================
+     1	#pragma once
+     2	
+     3	#include <algorithm>
+     4	#include <array>
+     5	#include <cstdint>
+     6	#include <cstring>
+     7	#include <numeric>
+     8	#include <span>
+     9	#include <string_view>
+    10	#include <vector>
+    11	
+    12	namespace igdc {
+    13	
+    14	namespace enwik_detail {
+    15	
+    16	constexpr std::array<std::string_view, 32> kWikiTokens = {{
+    17	    "  <page>\n    <title>", "</title>\n    <id>", "</id>\n    <revision>\n      <id>",
+    18	    "</id>\n      <timestamp>", "</timestamp>\n      <contributor>\n        <username>",
+    19	    "</username>\n        <id>", "</id>\n      </contributor>\n      <text xml:space=\"preserve\">",
+    20	    "</text>\n    </revision>\n  </page>\n", "      <minor />\n", "      <comment>",
+    21	    "</comment>\n", "[[Category:", "]]\n", "{{cite ", " | ", "http://", "www.",
+    22	    "&quot;", "&amp;", "&lt;", "&gt;", "'''", "''", "==", "===", "{{", "}}", "[[", "]]",
+    23	    " the ", " of ", " and "
+    24	}};
+    25	
+    26	constexpr uint8_t kTokenBase = 0x80;
+    27	constexpr uint8_t kEscapeByte = 0xFF;
+    28	constexpr size_t kBwtBlockSize = 65536; // 64 KB blocks for fast O(N log N) sorting
+    29	
+    30	inline std::vector<uint8_t> tokenize_xml(std::span<const uint8_t> in) {
+    31	    std::vector<uint8_t> out;
+    32	    out.reserve(in.size());
+    33	    size_t i = 0;
+    34	    while (i < in.size()) {
+    35	        bool matched = false;
+    36	        const uint8_t c = in[i];
+    37	        if (c == '<' || c == ' ' || c == '&' || c == '[' || c == '{' ||
+    38	            c == '=' || c == '\'' || c == 'h' || c == 'w' || c == ']' || c == '}') {
+    39	            for (size_t t = 0; t < kWikiTokens.size(); ++t) {
+    40	                const auto tok = kWikiTokens[t];
+    41	                if (i + tok.size() <= in.size() &&
+    42	                    std::memcmp(in.data() + i, tok.data(), tok.size()) == 0) {
+    43	                    out.push_back(static_cast<uint8_t>(kTokenBase + t));
+    44	                    i += tok.size();
+    45	                    matched = true;
+    46	                    break;
+    47	                }
+    48	            }
+    49	        }
+    50	        if (!matched) {
+    51	            const uint8_t b = in[i++];
+    52	            if ((b >= kTokenBase && b < kTokenBase + kWikiTokens.size()) || b == kEscapeByte) {
+    53	                out.push_back(kEscapeByte);
+    54	            }
+    55	            out.push_back(b);
+    56	        }
+    57	    }
+    58	    return out;
+    59	}
+    60	
+    61	inline std::vector<uint8_t> detokenize_xml(std::span<const uint8_t> in) {
+    62	    std::vector<uint8_t> out;
+    63	    out.reserve(in.size() * 2);
+    64	    size_t i = 0;
+    65	    while (i < in.size()) {
+    66	        const uint8_t b = in[i++];
+    67	        if (b == kEscapeByte && i < in.size()) {
+    68	            out.push_back(in[i++]);
+    69	        } else if (b >= kTokenBase && b < kTokenBase + kWikiTokens.size()) {
+    70	            const auto tok = kWikiTokens[b - kTokenBase];
+    71	            out.insert(out.end(), tok.begin(), tok.end());
+    72	        } else {
+    73	            out.push_back(b);
+    74	        }
+    75	    }
+    76	    return out;
+    77	}
+    78	
+    79	// Forward Block-Wise BWT + Move-To-Front (MTF)
+    80	inline std::vector<uint8_t> forward_bwt_mtf(std::span<const uint8_t> in) {
+    81	    std::vector<uint8_t> out;
+    82	    out.reserve(in.size() + (in.size() / kBwtBlockSize + 1) * 4);
+    83	
+    84	    std::array<uint8_t, 256> mtf_table{};
+    85	    std::iota(mtf_table.begin(), mtf_table.end(), 0);
+    86	
+    87	    for (size_t offset = 0; offset < in.size(); offset += kBwtBlockSize) {
+    88	        const size_t n = std::min(kBwtBlockSize, in.size() - offset);
+    89	        const uint8_t* blk = in.data() + offset;
+    90	
+    91	        std::vector<uint32_t> sa(n);
+    92	        std::iota(sa.begin(), sa.end(), 0);
+    93	
+    94	        std::sort(sa.begin(), sa.end(), [&](uint32_t a, uint32_t b) {
+    95	            if (a == b) return false;
+    96	            for (size_t k = 0; k < n; ++k) {
+    97	                const uint8_t ca = blk[(a + k) % n];
+    98	                const uint8_t cb = blk[(b + k) % n];
+    99	                if (ca != cb) return ca < cb;
+   100	            }
+   101	            return a < b;
+   102	        });
+   103	
+   104	        uint32_t primary_idx = 0;
+   105	        for (uint32_t i = 0; i < n; ++i) {
+   106	            if (sa[i] == 0) { primary_idx = i; break; }
+   107	        }
+   108	
+   109	        // Write 4-byte primary index header for this block
+   110	        for (int b = 0; b < 4; ++b) {
+   111	            out.push_back(static_cast<uint8_t>((primary_idx >> (b * 8)) & 0xFFU));
+   112	        }
+   113	
+   114	        // Emit BWT last-column passed directly through Move-To-Front
+   115	        for (size_t i = 0; i < n; ++i) {
+   116	            const uint8_t sym = blk[(sa[i] + n - 1) % n];
+   117	            uint8_t rank = 0;
+   118	            while (mtf_table[rank] != sym) ++rank;
+   119	            out.push_back(rank);
+   120	            if (rank > 0) {
+   121	                std::memmove(mtf_table.data() + 1, mtf_table.data(), rank);
+   122	                mtf_table[0] = sym;
+   123	            }
+   124	        }
+   125	    }
+   126	    return out;
+   127	}
+   128	
+   129	// Inverse Move-To-Front (MTF) + Inverse Block-Wise BWT (LF-Mapping)
+   130	inline std::vector<uint8_t> inverse_bwt_mtf(std::span<const uint8_t> in, size_t expected_total) {
+   131	    std::vector<uint8_t> out;
+   132	    out.reserve(expected_total);
+   133	
+   134	    std::array<uint8_t, 256> mtf_table{};
+   135	    std::iota(mtf_table.begin(), mtf_table.end(), 0);
+   136	
+   137	    size_t cursor = 0;
+   138	    while (out.size() < expected_total && cursor + 4 <= in.size()) {
+   139	        uint32_t primary_idx = 0;
+   140	        for (int b = 0; b < 4; ++b) {
+   141	            primary_idx |= (static_cast<uint32_t>(in[cursor++]) << (b * 8));
+   142	        }
+   143	
+   144	        const size_t n = std::min(kBwtBlockSize, expected_total - out.size());
+   145	        std::vector<uint8_t> bwt_col(n);
+   146	        std::array<uint32_t, 256> counts{};
+   147	
+   148	        for (size_t i = 0; i < n; ++i) {
+   149	            const uint8_t rank = in[cursor++];
+   150	            const uint8_t sym = mtf_table[rank];
+   151	            bwt_col[i] = sym;
+   152	            counts[sym]++;
+   153	            if (rank > 0) {
+   154	                std::memmove(mtf_table.data() + 1, mtf_table.data(), rank);
+   155	                mtf_table[0] = sym;
+   156	            }
+   157	        }
+   158	
+   159	        // Build LF-mapping table in O(N)
+   160	        std::array<uint32_t, 256> start_pos{};
+   161	        uint32_t sum = 0;
+   162	        for (int c = 0; c < 256; ++c) {
+   163	            start_pos[c] = sum;
+   164	            sum += counts[c];
+   165	        }
+   166	
+   167	        std::vector<uint32_t> lf(n);
+   168	        for (size_t i = 0; i < n; ++i) {
+   169	            lf[i] = start_pos[bwt_col[i]]++;
+   170	        }
+   171	
+   172	        std::vector<uint8_t> restored_blk(n);
+   173	        uint32_t idx = primary_idx;
+   174	        for (size_t i = n; i > 0; --i) {
+   175	            restored_blk[i - 1] = bwt_col[idx];
+   176	            idx = lf[idx];
+   177	        }
+   178	        out.insert(out.end(), restored_blk.begin(), restored_blk.end());
+   179	    }
+   180	    return out;
+   181	}
+   182	
+   183	} // namespace enwik_detail
+   184	
+   185	inline std::vector<uint8_t> forward_enwik_transform(std::span<const uint8_t> input) {
+   186	    std::vector<uint8_t> tok = enwik_detail::tokenize_xml(input);
+   187	    const uint64_t tok_len = static_cast<uint64_t>(tok.size());
+   188	    if (tok_len == 0) return {};
+   189	
+   190	    std::vector<uint8_t> bwt_mtf = enwik_detail::forward_bwt_mtf(tok);
+   191	    const size_t n = bwt_mtf.size();
+   192	    const size_t plane_bytes = (n + 7) / 8;
+   193	
+   194	    std::vector<uint8_t> out(16 + plane_bytes * 8, 0);
+   195	    for (int b = 0; b < 8; ++b) {
+   196	        out[b] = static_cast<uint8_t>((tok_len >> (b * 8)) & 0xFFULL);
+   197	        out[8 + b] = static_cast<uint8_t>((static_cast<uint64_t>(n) >> (b * 8)) & 0xFFULL);
+   198	    }
+   199	
+   200	    uint8_t* planes = out.data() + 16;
+   201	    for (size_t i = 0; i < n; ++i) {
+   202	        const uint8_t val = bwt_mtf[i];
+   203	        const size_t dst_byte = i >> 3;
+   204	        const uint8_t dst_bit = static_cast<uint8_t>(1U << (i & 7U));
+   205	        for (int bit = 7; bit >= 0; --bit) {
+   206	            if ((val >> bit) & 1U) {
+   207	                planes[static_cast<size_t>(7 - bit) * plane_bytes + dst_byte] |= dst_bit;
+   208	            }
+   209	        }
+   210	    }
+   211	    return out;
+   212	}
+   213	
+   214	inline std::vector<uint8_t> inverse_enwik_transform(std::span<const uint8_t> input) {
+   215	    if (input.size() < 16) return {};
+   216	
+   217	    uint64_t tok_len = 0, n = 0;
+   218	    for (int b = 0; b < 8; ++b) {
+   219	        tok_len |= (static_cast<uint64_t>(input[b]) << (b * 8));
+   220	        n |= (static_cast<uint64_t>(input[8 + b]) << (b * 8));
+   221	    }
+   222	    if (n == 0) return {};
+   223	
+   224	    const size_t plane_bytes = static_cast<size_t>((n + 7) / 8);
+   225	    const uint8_t* planes = input.data() + 16;
+   226	    std::vector<uint8_t> bwt_mtf(static_cast<size_t>(n), 0);
+   227	
+   228	    for (size_t i = 0; i < static_cast<size_t>(n); ++i) {
+   229	        const size_t src_byte = i >> 3;
+   230	        const uint8_t src_mask = static_cast<uint8_t>(1U << (i & 7U));
+   231	        uint8_t val = 0;
+   232	        for (int bit = 7; bit >= 0; --bit) {
+   233	            if (planes[static_cast<size_t>(7 - bit) * plane_bytes + src_byte] & src_mask) {
+   234	                val |= static_cast<uint8_t>(1U << bit);
+   235	            }
+   236	        }
+   237	        bwt_mtf[i] = val;
+   238	    }
+   239	
+   240	    std::vector<uint8_t> tok = enwik_detail::inverse_bwt_mtf(bwt_mtf, static_cast<size_t>(tok_len));
+   241	    return enwik_detail::detokenize_xml(tok);
+   242	}
+   243	
+   244	} // namespace igdc
+
+================================================================================
+FILE: include/igdc.hpp
+================================================================================
+     1	#pragma once
+     2	
+     3	#include <cstdint>
+     4	#include <span>
+     5	#include <vector>
+     6	#include <string_view>
+     7	
+     8	namespace igdc {
+     9	
+    10	enum class StreamType : uint8_t {
+    11	    GenericBinary = 0,
+    12	    Database      = 1,
+    13	    Video4K       = 2,
+    14	    TextEnwik     = 3
+    15	};
+    16	
+    17	#pragma pack(push, 1)
+    18	struct ArchiveHeader {
+    19	    char magic[4] = {'I', 'G', 'D', 'C'};
+    20	    uint8_t version = 1;
+    21	    StreamType type = StreamType::GenericBinary;
+    22	    uint64_t original_size = 0;
+    23	    uint64_t compressed_size = 0;
+    24	};
+    25	#pragma pack(pop)
+    26	
+    27	// Core compression & decompression entry points
+    28	std::vector<uint8_t> compress(std::span<const uint8_t> input, StreamType type = StreamType::GenericBinary);
+    29	std::vector<uint8_t> decompress(std::span<const uint8_t> archive);
+    30	
+    31	} // namespace igdc
+
+================================================================================
+FILE: include/media_db.hpp
+================================================================================
+     1	#pragma once
+     2	
+     3	#include "igdc.hpp"
+     4	#include "sparse_bit_table.hpp"
+     5	#include "triangle_codec.hpp"
+     6	#include "tetra_codec.hpp"
+     7	#include "video_gop_codec.hpp"
+     8	#include "db_serializer.hpp"
+     9	#include "media_search.hpp"
+    10	#include <algorithm>
+    11	#include <cstdint>
+    12	#include <fstream>
+    13	#include <span>
+    14	#include <stdexcept>
+    15	#include <string>
+    16	#include <vector>
+    17	
+    18	namespace igdc {
+    19	
+    20	enum class MediaKind : uint8_t { Image2D = 1, Video2D = 2, Scene3D = 3, Scene4D = 4 };
+    21	struct Dimensions4D { uint32_t width = 1, height = 1, depth = 1, frames = 1, channels = 3; };
+    22	struct ClipBox4D { uint32_t x0 = 0, x1 = 1, y0 = 0, y1 = 1, z0 = 0, z1 = 1, t0 = 0, t1 = 1; };
+    23	
+    24	struct MediaRecord {
+    25	    uint64_t id = 0;
+    26	    std::string label;
+    27	    MediaKind kind = MediaKind::Image2D;
+    28	    Dimensions4D dims{};
+    29	    std::vector<SparseBitTable> bit_tables;
+    30	    std::vector<uint8_t> lossless_video_gop;
+    31	    TriangleImageArchive index_2d;
+    32	    TetraSceneArchive index_3d4d;
+    33	};
+    34	
+    35	struct SearchHit {
+    36	    uint64_t id = 0;
+    37	    std::string label;
+    38	    MediaKind kind;
+    39	    Dimensions4D dims;
+    40	    uint32_t matched_frame_offset = 0;
+    41	    double score = 0.0;
+    42	};
+    43	
+    44	class MultimodalDB {
+    45	public:
+    46	    uint64_t insert(std::string label, MediaKind kind, Dimensions4D dims,
+    47	                    std::span<const uint8_t> raw, float ratio = 25.0f) {
+    48	        const uint64_t exp = uint64_t(dims.width) * dims.height * dims.depth * dims.frames * dims.channels;
+    49	        if (raw.size() != exp) throw std::invalid_argument("Tensor size mismatch");
+    50	
+    51	        MediaRecord rec{next_id_++, std::move(label), kind, dims, {}, {}, {}, {}};
+    52	        if (kind == MediaKind::Video2D && dims.channels == 3) {
+    53	            const size_t fb = size_t(dims.width) * dims.height * 3;
+    54	            const uint32_t gf = std::min<uint32_t>(180, dims.frames);
+    55	            std::vector<std::vector<uint8_t>> frames(gf);
+    56	            rec.index_2d = {dims.width, dims.height, uint16_t(gf), {}};
+    57	            for (uint32_t f = 0; f < gf; ++f) {
+    58	                frames[f].assign(raw.begin() + f * fb, raw.begin() + (f + 1) * fb);
+    59	                auto ft = encode_lossy_triangles(frames[f], dims.width, dims.height, ratio);
+    60	                for (auto& tri : ft.triangles) {
+    61	                    tri.start_frame = tri.end_frame = uint16_t(f);
+    62	                    rec.index_2d.triangles.push_back(tri);
+    63	                }
+    64	            }
+    65	            rec.lossless_video_gop = compress_video_gop_lossless(frames, dims.width, dims.height, 60);
+    66	        } else {
+    67	            rec.bit_tables.reserve(8);
+    68	            for (uint32_t b = 0; b < 8; ++b) rec.bit_tables.emplace_back(16);
+    69	            for (uint32_t pk = 0; pk < raw.size(); ++pk)
+    70	                for (uint32_t b = 0; b < 8; ++b) rec.bit_tables[b].write(pk, (raw[pk] >> b) & 1U);
+    71	
+    72	            if (kind == MediaKind::Image2D && dims.channels == 3) {
+    73	                rec.index_2d = encode_lossy_triangles(raw, dims.width, dims.height, ratio);
+    74	            } else if ((kind == MediaKind::Scene3D || kind == MediaKind::Scene4D) && dims.channels == 4) {
+    75	                const size_t vb = size_t(dims.width) * dims.height * dims.depth * 4;
+    76	                std::vector<std::vector<uint8_t>> vols(dims.frames);
+    77	                for (uint32_t f = 0; f < dims.frames; ++f)
+    78	                    vols[f].assign(raw.begin() + f * vb, raw.begin() + (f + 1) * vb);
+    79	                rec.index_3d4d = encode_lossy_4d_tetras(vols, dims.width, dims.height, dims.depth, ratio);
+    80	            }
+    81	        }
+    82	        records_.push_back(std::move(rec));
+    83	        return records_.back().id;
+    84	    }
+    85	
+    86	    std::vector<SearchHit> search_2d(const TriangleImageArchive& q, bool vids_only = false, size_t max_r = 10) const {
+    87	        std::vector<SearchHit> hits;
+    88	        for (const auto& r : records_) {
+    89	            if ((r.kind != MediaKind::Image2D && r.kind != MediaKind::Video2D) || (vids_only && r.kind != MediaKind::Video2D)) continue;
+    90	            const auto [bt, bs] = search_detail::best_2d_window_match(q, r.index_2d);
+    91	            hits.push_back({r.id, r.label, r.kind, r.dims, bt, bs});
+    92	        }
+    93	        std::sort(hits.begin(), hits.end(), [](const auto& a, const auto& b) { return a.score > b.score; });
+    94	        if (hits.size() > max_r) hits.resize(max_r);
+    95	        return hits;
+    96	    }
+    97	
+    98	    std::vector<SearchHit> search_3d4d(const TetraSceneArchive& q, size_t max_r = 10) const {
+    99	        std::vector<SearchHit> hits;
+   100	        for (const auto& r : records_) {
+   101	            if (r.kind != MediaKind::Scene3D && r.kind != MediaKind::Scene4D) continue;
+   102	            const auto [bt, bs] = search_detail::best_3d4d_window_match(q, r.index_3d4d);
+   103	            hits.push_back({r.id, r.label, r.kind, r.dims, bt, bs});
+   104	        }
+   105	        std::sort(hits.begin(), hits.end(), [](const auto& a, const auto& b) { return a.score > b.score; });
+   106	        if (hits.size() > max_r) hits.resize(max_r);
+   107	        return hits;
+   108	    }
+   109	
+   110	    std::vector<uint8_t> extract_clip_igdc(uint64_t id, ClipBox4D box) const {
+   111	        const MediaRecord* t = nullptr;
+   112	        for (const auto& r : records_) if (r.id == id) { t = &r; break; }
+   113	        if (!t) throw std::runtime_error("Record ID not found");
+   114	        const auto& d = t->dims;
+   115	        if (box.x0 >= box.x1 || box.x1 > d.width || box.y0 >= box.y1 || box.y1 > d.height ||
+   116	            box.z0 >= box.z1 || box.z1 > d.depth || box.t0 >= box.t1 || box.t1 > d.frames)
+   117	            throw std::out_of_range("ClipBox4D out of bounds");
+   118	
+   119	        std::vector<uint8_t> clip;
+   120	        if (t->kind == MediaKind::Video2D && !t->lossless_video_gop.empty()) {
+   121	            auto frames = decompress_video_gop_lossless(t->lossless_video_gop);
+   122	            const size_t sy = size_t(d.width) * d.channels;
+   123	            for (uint32_t f = box.t0; f < box.t1; ++f)
+   124	                for (uint32_t y = box.y0; y < box.y1; ++y) {
+   125	                    const size_t off = y * sy + box.x0 * d.channels, len = size_t(box.x1 - box.x0) * d.channels;
+   126	                    clip.insert(clip.end(), frames[f].begin() + off, frames[f].begin() + off + len);
+   127	                }
+   128	            return igdc::compress(clip, StreamType::Video4K);
+   129	        }
+   130	        const size_t sx = d.channels, sy = size_t(d.width) * sx, sz = size_t(d.height) * sy, st = size_t(d.depth) * sz;
+   131	        for (uint32_t f = box.t0; f < box.t1; ++f)
+   132	            for (uint32_t z = box.z0; z < box.z1; ++z)
+   133	                for (uint32_t y = box.y0; y < box.y1; ++y) {
+   134	                    const size_t start = f * st + z * sz + y * sy + box.x0 * sx, len = size_t(box.x1 - box.x0) * sx;
+   135	                    for (size_t i = 0; i < len; ++i) {
+   136	                        uint8_t val = 0;
+   137	                        for (uint32_t b = 0; b < 8; ++b) val |= uint8_t(t->bit_tables[b].read(uint32_t(start + i)) << b);
+   138	                        clip.push_back(val);
+   139	                    }
+   140	                }
+   141	        return igdc::compress(clip, t->kind == MediaKind::Image2D ? StreamType::Video4K : StreamType::GenericBinary);
+   142	    }
+   143	
+   144	    void save_db(const std::string& path) const {
+   145	        std::ofstream out(path, std::ios::binary);
+   146	        if (!out) throw std::runtime_error("Cannot write .bdb: " + path);
+   147	        out.write("BDB1", 4);
+   148	        db_io::write_pod(out, next_id_);
+   149	        db_io::write_pod(out, uint32_t(records_.size()));
+   150	        for (const auto& rec : records_) {
+   151	            db_io::write_pod(out, rec.id);
+   152	            db_io::write_pod(out, uint32_t(rec.label.size()));
+   153	            out.write(rec.label.data(), rec.label.size());
+   154	            db_io::write_pod(out, rec.kind);
+   155	            db_io::write_pod(out, rec.dims);
+   156	            db_io::write_pod(out, uint8_t(rec.bit_tables.size()));
+   157	            for (const auto& tbl : rec.bit_tables) db_io::write_blob(out, tbl.export_table_igdc());
+   158	            db_io::write_blob(out, rec.lossless_video_gop);
+   159	            db_io::write_tri_archive(out, rec.index_2d);
+   160	            db_io::write_tetra_archive(out, rec.index_3d4d);
+   161	        }
+   162	    }
+   163	
+   164	    void load_db(const std::string& path) {
+   165	        std::ifstream in(path, std::ios::binary);
+   166	        if (!in) throw std::runtime_error("Cannot read .bdb: " + path);
+   167	        char magic[4]{};
+   168	        if (!in.read(magic, 4) || std::memcmp(magic, "BDB1", 4) != 0) throw std::runtime_error("Bad .bdb magic");
+   169	        next_id_ = db_io::read_pod<uint64_t>(in);
+   170	        const uint32_t count = db_io::read_pod<uint32_t>(in);
+   171	        records_.clear();
+   172	        records_.reserve(count);
+   173	        for (uint32_t i = 0; i < count; ++i) {
+   174	            MediaRecord rec;
+   175	            rec.id = db_io::read_pod<uint64_t>(in);
+   176	            const uint32_t lsz = db_io::read_pod<uint32_t>(in);
+   177	            rec.label.resize(lsz);
+   178	            if (lsz > 0) in.read(rec.label.data(), lsz);
+   179	            rec.kind = db_io::read_pod<MediaKind>(in);
+   180	            rec.dims = db_io::read_pod<Dimensions4D>(in);
+   181	            const uint8_t tcount = db_io::read_pod<uint8_t>(in);
+   182	            rec.bit_tables.reserve(tcount);
+   183	            for (uint8_t b = 0; b < tcount; ++b) rec.bit_tables.push_back(SparseBitTable::import_table_igdc(db_io::read_blob(in)));
+   184	            rec.lossless_video_gop = db_io::read_blob(in);
+   185	            rec.index_2d = db_io::read_tri_archive(in);
+   186	            rec.index_3d4d = db_io::read_tetra_archive(in);
+   187	            records_.push_back(std::move(rec));
+   188	        }
+   189	    }
+   190	
+   191	    const MediaRecord& get_record(size_t idx) const { return records_.at(idx); }
+   192	    size_t size() const { return records_.size(); }
+   193	
+   194	private:
+   195	    uint64_t next_id_ = 1;
+   196	    std::vector<MediaRecord> records_;
+   197	};
+   198	
+   199	} // namespace igdc
+
+================================================================================
+FILE: include/media_search.hpp
+================================================================================
+     1	#pragma once
+     2	
+     3	#include "triangle_codec.hpp"
+     4	#include "tetra_codec.hpp"
+     5	#include <algorithm>
+     6	#include <cstdint>
+     7	#include <vector>
+     8	
+     9	namespace igdc::search_detail {
+    10	
+    11	inline std::pair<uint32_t, double> best_2d_window_match(const TriangleImageArchive& query_clip,
+    12	                                                        const TriangleImageArchive& target) {
+    13	    const uint16_t q_frames = std::max<uint16_t>(1, query_clip.frame_count);
+    14	    const uint16_t t_frames = std::max<uint16_t>(1, target.frame_count);
+    15	    const uint16_t max_offset = (t_frames >= q_frames) ? (t_frames - q_frames) : 0;
+    16	
+    17	    double best_score = 0.0;
+    18	    uint32_t best_t = 0;
+    19	
+    20	    for (uint16_t offset = 0; offset <= max_offset; ++offset) {
+    21	        double window_sum = 0.0;
+    22	        uint16_t compared = 0;
+    23	        for (uint16_t f = 0; f < q_frames && (offset + f) < t_frames; ++f) {
+    24	            TriangleImageArchive q_slice{query_clip.orig_width, query_clip.orig_height, 1, {}};
+    25	            for (const auto& t : query_clip.triangles) {
+    26	                if (f >= t.start_frame && f <= t.end_frame) q_slice.triangles.push_back(t);
+    27	            }
+    28	            TriangleImageArchive t_slice{target.orig_width, target.orig_height, 1, {}};
+    29	            for (const auto& t : target.triangles) {
+    30	                if ((offset + f) >= t.start_frame && (offset + f) <= t.end_frame) {
+    31	                    t_slice.triangles.push_back(t);
+    32	                }
+    33	            }
+    34	            window_sum += compare_triangle_indices(q_slice, t_slice, 16);
+    35	            ++compared;
+    36	        }
+    37	        const double avg = compared > 0 ? (window_sum / compared) : 0.0;
+    38	        if (avg > best_score) {
+    39	            best_score = avg;
+    40	            best_t = offset;
+    41	        }
+    42	    }
+    43	    return {best_t, best_score};
+    44	}
+    45	
+    46	inline std::pair<uint32_t, double> best_3d4d_window_match(const TetraSceneArchive& query_clip,
+    47	                                                          const TetraSceneArchive& target) {
+    48	    const uint16_t q_frames = std::max<uint16_t>(1, query_clip.frame_count);
+    49	    const uint16_t t_frames = std::max<uint16_t>(1, target.frame_count);
+    50	    const uint16_t max_offset = (t_frames >= q_frames) ? (t_frames - q_frames) : 0;
+    51	
+    52	    double best_score = 0.0;
+    53	    uint32_t best_t = 0;
+    54	
+    55	    for (uint16_t offset = 0; offset <= max_offset; ++offset) {
+    56	        double window_sum = 0.0;
+    57	        uint16_t compared = 0;
+    58	        for (uint16_t f = 0; f < q_frames && (offset + f) < t_frames; ++f) {
+    59	            TetraSceneArchive q_slice{query_clip.orig_x, query_clip.orig_y, query_clip.orig_z, 1, {}};
+    60	            for (const auto& tet : query_clip.tetras) {
+    61	                if (f >= tet.start_frame && f <= tet.end_frame) q_slice.tetras.push_back(tet);
+    62	            }
+    63	            TetraSceneArchive t_slice{target.orig_x, target.orig_y, target.orig_z, 1, {}};
+    64	            for (const auto& tet : target.tetras) {
+    65	                if ((offset + f) >= tet.start_frame && (offset + f) <= tet.end_frame) {
+    66	                    t_slice.tetras.push_back(tet);
+    67	                }
+    68	            }
+    69	            window_sum += compare_tetra_indices(q_slice, t_slice, 16);
+    70	            ++compared;
+    71	        }
+    72	        const double avg = compared > 0 ? (window_sum / compared) : 0.0;
+    73	        if (avg > best_score) {
+    74	            best_score = avg;
+    75	            best_t = offset;
+    76	        }
+    77	    }
+    78	    return {best_t, best_score};
+    79	}
+    80	
+    81	} // namespace igdc::search_detail
+
+================================================================================
+FILE: include/sparse_bit_table.hpp
+================================================================================
+     1	#pragma once
+     2	
+     3	#include "igdc.hpp"
+     4	#include <cstdint>
+     5	#include <cstring>
+     6	#include <limits>
+     7	#include <span>
+     8	#include <stdexcept>
+     9	#include <vector>
+    10	
+    11	namespace igdc {
+    12	
+    13	class SparseBitTable {
+    14	public:
+    15	    static constexpr uint32_t kUnassigned = std::numeric_limits<uint32_t>::max();
+    16	
+    17	    explicit SparseBitTable(uint32_t initial_capacity = 16)
+    18	        : capacity_(initial_capacity < 16 ? 16 : initial_capacity),
+    19	          lowest_one_idx_(capacity_),
+    20	          physical_bits_(capacity_, 0),
+    21	          slot_occupied_(capacity_, 0),
+    22	          slot_to_pk_(capacity_, kUnassigned) {}
+    23	
+    24	    void write(uint32_t pk, uint8_t bit_val) {
+    25	        bit_val = (bit_val != 0) ? 1 : 0;
+    26	
+    27	        if (pk >= locator_.size()) {
+    28	            locator_.resize(static_cast<size_t>(pk) + 1, kUnassigned);
+    29	        }
+    30	
+    31	        const uint32_t existing_slot = locator_[pk];
+    32	        if (existing_slot != kUnassigned) {
+    33	            if (physical_bits_[existing_slot] == bit_val) {
+    34	                return;
+    35	            }
+    36	            slot_occupied_[existing_slot] = 0;
+    37	            slot_to_pk_[existing_slot] = kUnassigned;
+    38	            if (physical_bits_[existing_slot] == 0) {
+    39	                --zero_count_;
+    40	            } else {
+    41	                --one_count_;
+    42	            }
+    43	            locator_[pk] = kUnassigned;
+    44	        }
+    45	
+    46	        if ((bit_val == 0 && (zero_count_ + 1) > (capacity_ / 2)) ||
+    47	            (bit_val == 1 && (one_count_ + 1) > (capacity_ / 2))) {
+    48	            double_capacity();
+    49	        }
+    50	
+    51	        const uint32_t slot = allocate_sparse_slot(pk, bit_val);
+    52	        locator_[pk] = slot;
+    53	        physical_bits_[slot] = bit_val;
+    54	        slot_occupied_[slot] = 1;
+    55	        slot_to_pk_[slot] = pk;
+    56	
+    57	        if (bit_val == 0) {
+    58	            ++zero_count_;
+    59	        } else {
+    60	            ++one_count_;
+    61	        }
+    62	    }
+    63	
+    64	    inline uint8_t read(uint32_t pk) const {
+    65	        if (pk >= locator_.size() || locator_[pk] == kUnassigned) {
+    66	            return 0;
+    67	        }
+    68	        return physical_bits_[locator_[pk]];
+    69	    }
+    70	
+    71	    inline uint32_t physical_location(uint32_t pk) const {
+    72	        return (pk < locator_.size()) ? locator_[pk] : kUnassigned;
+    73	    }
+    74	
+    75	    // Export this 1-bit table directly into a lossless IGDC archive
+    76	    std::vector<uint8_t> export_table_igdc() const {
+    77	        const uint32_t num_pks = static_cast<uint32_t>(locator_.size());
+    78	        const size_t packed_bytes = (static_cast<size_t>(num_pks) + 7) / 8;
+    79	
+    80	        std::vector<uint8_t> raw(sizeof(uint32_t) + packed_bytes, 0);
+    81	        std::memcpy(raw.data(), &num_pks, sizeof(uint32_t));
+    82	
+    83	        for (uint32_t pk = 0; pk < num_pks; ++pk) {
+    84	            if (read(pk) != 0) {
+    85	                raw[sizeof(uint32_t) + (pk >> 3)] |= static_cast<uint8_t>(1U << (pk & 7U));
+    86	            }
+    87	        }
+    88	        return igdc::compress(raw, StreamType::Database);
+    89	    }
+    90	
+    91	    // Reconstruct a SparseBitTable directly from an IGDC archive
+    92	    static SparseBitTable import_table_igdc(std::span<const uint8_t> archive) {
+    93	        std::vector<uint8_t> raw = igdc::decompress(archive);
+    94	        if (raw.size() < sizeof(uint32_t)) {
+    95	            throw std::runtime_error("Invalid SparseBitTable IGDC payload");
+    96	        }
+    97	
+    98	        uint32_t num_pks = 0;
+    99	        std::memcpy(&num_pks, raw.data(), sizeof(uint32_t));
+   100	
+   101	        SparseBitTable table(16);
+   102	        for (uint32_t pk = 0; pk < num_pks; ++pk) {
+   103	            const uint8_t bit = (raw[sizeof(uint32_t) + (pk >> 3)] >> (pk & 7U)) & 1U;
+   104	            table.write(pk, bit);
+   105	        }
+   106	        return table;
+   107	    }
+   108	
+   109	    uint32_t capacity() const { return capacity_; }
+   110	    uint32_t zero_count() const { return zero_count_; }
+   111	    uint32_t one_count() const { return one_count_; }
+   112	    uint32_t lowest_one_index() const { return lowest_one_idx_; }
+   113	    size_t logical_size() const { return locator_.size(); }
+   114	    const std::vector<uint8_t>& physical_storage() const { return physical_bits_; }
+   115	
+   116	private:
+   117	    uint32_t capacity_ = 16;
+   118	    uint32_t zero_count_ = 0;
+   119	    uint32_t one_count_ = 0;
+   120	    uint32_t lowest_one_idx_ = 16;
+   121	
+   122	    std::vector<uint32_t> locator_;
+   123	    std::vector<uint8_t>  physical_bits_;
+   124	    std::vector<uint8_t>  slot_occupied_;
+   125	    std::vector<uint32_t> slot_to_pk_;
+   126	
+   127	    uint32_t allocate_sparse_slot(uint32_t pk, uint8_t bit_val) {
+   128	        const uint32_t half = capacity_ / 2;
+   129	        const uint32_t zone_start = (bit_val == 0) ? 0 : half;
+   130	        const uint32_t mask = half - 1;
+   131	
+   132	        uint32_t offset = (pk * 2654435761U) & mask;
+   133	        while (slot_occupied_[zone_start + offset]) {
+   134	            offset = (offset + 1) & mask;
+   135	        }
+   136	        const uint32_t chosen = zone_start + offset;
+   137	        if (bit_val == 1 && chosen < lowest_one_idx_) {
+   138	            lowest_one_idx_ = chosen;
+   139	        }
+   140	        return chosen;
+   141	    }
+   142	
+   143	    void double_capacity() {
+   144	        const uint32_t old_cap = capacity_;
+   145	        const uint32_t new_cap = old_cap * 2;
+   146	
+   147	        std::vector<uint8_t> old_bits = std::move(physical_bits_);
+   148	
+   149	        capacity_ = new_cap;
+   150	        lowest_one_idx_ = new_cap;
+   151	        physical_bits_.assign(new_cap, 0);
+   152	        slot_occupied_.assign(new_cap, 0);
+   153	        slot_to_pk_.assign(new_cap, kUnassigned);
+   154	
+   155	        for (uint32_t pk = 0; pk < locator_.size(); ++pk) {
+   156	            const uint32_t old_slot = locator_[pk];
+   157	            if (old_slot == kUnassigned) continue;
+   158	
+   159	            const uint8_t val = old_bits[old_slot];
+   160	            const uint32_t new_slot = allocate_sparse_slot(pk, val);
+   161	            locator_[pk] = new_slot;
+   162	            physical_bits_[new_slot] = val;
+   163	            slot_occupied_[new_slot] = 1;
+   164	            slot_to_pk_[new_slot] = pk;
+   165	        }
+   166	    }
+   167	};
+   168	
+   169	} // namespace igdc
+
+================================================================================
+FILE: include/swap_codec.hpp
+================================================================================
+     1	#pragma once
+     2	
+     3	#include <bit>
+     4	#include <cstdint>
+     5	#include <span>
+     6	#include <stdexcept>
+     7	#include <vector>
+     8	
+     9	namespace igdc {
+    10	
+    11	struct BitWriter {
+    12	    std::vector<uint8_t> bytes;
+    13	    uint64_t bit_pos = 0;
+    14	
+    15	    void write_bit(uint32_t bit) {
+    16	        const size_t byte_idx = static_cast<size_t>(bit_pos >> 3);
+    17	        if (byte_idx >= bytes.size()) {
+    18	            bytes.push_back(0);
+    19	        }
+    20	        if (bit & 1U) {
+    21	            bytes[byte_idx] |= static_cast<uint8_t>(1U << (bit_pos & 7ULL));
+    22	        }
+    23	        ++bit_pos;
+    24	    }
+    25	
+    26	    void write(uint32_t value, uint32_t num_bits) {
+    27	        for (uint32_t i = 0; i < num_bits; ++i) {
+    28	            write_bit((value >> i) & 1U);
+    29	        }
+    30	    }
+    31	
+    32	    void write_gamma(uint64_t val) {
+    33	        const uint32_t len = static_cast<uint32_t>(std::bit_width(val));
+    34	        for (uint32_t i = 1; i < len; ++i) {
+    35	            write_bit(0);
+    36	        }
+    37	        for (uint32_t i = len; i > 0; --i) {
+    38	            write_bit(static_cast<uint32_t>((val >> (i - 1U)) & 1ULL));
+    39	        }
+    40	    }
+    41	};
+    42	
+    43	struct BitReader {
+    44	    std::span<const uint8_t> bytes;
+    45	    uint64_t bit_pos = 0;
+    46	
+    47	    uint32_t read_bit() {
+    48	        const size_t byte_idx = static_cast<size_t>(bit_pos >> 3);
+    49	        if (byte_idx >= bytes.size()) {
+    50	            throw std::runtime_error("IGDC archive truncated while reading bitstream");
+    51	        }
+    52	        const uint32_t bit = (bytes[byte_idx] >> (bit_pos & 7ULL)) & 1U;
+    53	        ++bit_pos;
+    54	        return bit;
+    55	    }
+    56	
+    57	    uint32_t read(uint32_t num_bits) {
+    58	        uint32_t value = 0;
+    59	        for (uint32_t i = 0; i < num_bits; ++i) {
+    60	            value |= (read_bit() << i);
+    61	        }
+    62	        return value;
+    63	    }
+    64	
+    65	    uint64_t read_gamma() {
+    66	        uint32_t zeros = 0;
+    67	        while (read_bit() == 0) {
+    68	            ++zeros;
+    69	            if (zeros > 62U) {
+    70	                throw std::runtime_error("Corrupt Elias-Gamma code in IGDC stream");
+    71	            }
+    72	        }
+    73	        uint64_t val = 1ULL;
+    74	        for (uint32_t i = 0; i < zeros; ++i) {
+    75	            val = (val << 1ULL) | static_cast<uint64_t>(read_bit());
+    76	        }
+    77	        return val;
+    78	    }
+    79	};
+    80	
+    81	inline uint64_t zigzag_encode(int64_t n) {
+    82	    return (static_cast<uint64_t>(n) << 1ULL) ^ static_cast<uint64_t>(n >> 63);
+    83	}
+    84	
+    85	inline int64_t zigzag_decode(uint64_t u) {
+    86	    return static_cast<int64_t>((u >> 1ULL) ^ (~(u & 1ULL) + 1ULL));
+    87	}
+    88	
+    89	inline std::vector<uint8_t> encode_swaps_entropy(const std::vector<std::vector<uint32_t>>& level_swaps) {
+    90	    BitWriter writer;
+    91	    for (const auto& swaps : level_swaps) {
+    92	        if (swaps.empty()) continue;
+    93	
+    94	        std::vector<int64_t> deltas(swaps.size());
+    95	        int64_t prev = 0;
+    96	        for (size_t i = 0; i < swaps.size(); ++i) {
+    97	            const int64_t cur = static_cast<int64_t>(swaps[i]);
+    98	            deltas[i] = cur - prev;
+    99	            prev = cur;
+   100	        }
+   101	
+   102	        size_t idx = 0;
+   103	        while (idx < deltas.size()) {
+   104	            const int64_t d = deltas[idx];
+   105	            uint64_t run = 1;
+   106	            while (idx + run < deltas.size() && deltas[idx + run] == d) {
+   107	                ++run;
+   108	            }
+   109	            writer.write_gamma(run);
+   110	            writer.write_gamma(zigzag_encode(d) + 1ULL);
+   111	            idx += static_cast<size_t>(run);
+   112	        }
+   113	    }
+   114	    return writer.bytes;
+   115	}
+   116	
+   117	inline std::vector<std::vector<uint32_t>> decode_swaps_entropy(std::span<const uint8_t> stream,
+   118	                                                               const std::vector<uint32_t>& counts) {
+   119	    BitReader reader{stream, 0};
+   120	    std::vector<std::vector<uint32_t>> level_swaps(counts.size());
+   121	
+   122	    for (size_t level_idx = 0; level_idx < counts.size(); ++level_idx) {
+   123	        const uint32_t target_count = counts[level_idx];
+   124	        if (target_count == 0) continue;
+   125	
+   126	        level_swaps[level_idx].reserve(target_count);
+   127	        int64_t acc = 0;
+   128	        uint32_t decoded = 0;
+   129	
+   130	        while (decoded < target_count) {
+   131	            const uint64_t run = reader.read_gamma();
+   132	            const uint64_t zz  = reader.read_gamma() - 1ULL;
+   133	            const int64_t delta = zigzag_decode(zz);
+   134	
+   135	            for (uint64_t r = 0; r < run && decoded < target_count; ++r) {
+   136	                acc += delta;
+   137	                level_swaps[level_idx].push_back(static_cast<uint32_t>(acc));
+   138	                ++decoded;
+   139	            }
+   140	        }
+   141	    }
+   142	    return level_swaps;
+   143	}
+   144	
+   145	} // namespace igdc
+
+================================================================================
+FILE: include/tetra_codec.hpp
+================================================================================
+     1	#pragma once
+     2	
+     3	#include "tetra_math.hpp"
+     4	#include <algorithm>
+     5	#include <cmath>
+     6	#include <cstdint>
+     7	#include <vector>
+     8	
+     9	namespace igdc {
+    10	
+    11	struct TetraSceneArchive {
+    12	    uint32_t orig_x = 0, orig_y = 0, orig_z = 0;
+    13	    uint16_t frame_count = 1;
+    14	    std::vector<RegularTetrahedron3D> tetras;
+    15	};
+    16	
+    17	inline TetraSceneArchive encode_lossy_4d_tetras(const std::vector<std::vector<uint8_t>>& vols,
+    18	                                                uint32_t dx, uint32_t dy, uint32_t dz,
+    19	                                                float target_ratio = 25.0f) {
+    20	    const uint16_t frames = static_cast<uint16_t>(vols.size());
+    21	    TetraSceneArchive out{dx, dy, dz, frames, {}};
+    22	    if (frames == 0 || dx == 0 || dy == 0 || dz == 0) return out;
+    23	
+    24	    const size_t vox = size_t(dx) * dy * dz;
+    25	    const size_t budget = std::max<size_t>(sizeof(RegularTetrahedron3D) * 4,
+    26	                                           size_t((vox * 4 * frames) / std::max(1.0f, target_ratio)));
+    27	    const size_t max_tetras = budget / sizeof(RegularTetrahedron3D);
+    28	
+    29	    std::vector<std::vector<uint8_t>> canvas(frames, std::vector<uint8_t>(vox * 4, 0));
+    30	    const float ix = 2.0f / float(dx), iy = 2.0f / float(dy), iz = 2.0f / float(dz);
+    31	    float scale = 0.85f;
+    32	
+    33	    while (out.tetras.size() < max_tetras && scale >= 0.08f) {
+    34	        const float step = std::max(0.25f, scale * 0.9f);
+    35	        for (uint16_t f = 0; f < frames && out.tetras.size() < max_tetras; ++f) {
+    36	            const auto& vol = vols[f];
+    37	            for (float tz = -0.8f; tz <= 0.8f && out.tetras.size() < max_tetras; tz += step) {
+    38	                for (float ty = -0.8f; ty <= 0.8f && out.tetras.size() < max_tetras; ty += step) {
+    39	                    for (float tx = -0.8f; tx <= 0.8f && out.tetras.size() < max_tetras; tx += step) {
+    40	                        RegularTetrahedron3D c{tx, ty, tz, 0.0f, 0.0f, 0.0f, scale, 0, 0, 0, 0, f, f};
+    41	                        detail3d::Vec3 v[4];
+    42	                        detail3d::get_tetra_vertices(c, v);
+    43	                        const auto box = detail3d::compute_aabb_3d(v, dx, dy, dz);
+    44	                        if (!box.valid) continue;
+    45	
+    46	                        uint64_t sr = 0, sg = 0, sb = 0, sa = 0, cnt = 0;
+    47	                        for (uint32_t z = box.z0; z <= box.z1; ++z) {
+    48	                            const float nz = float(z) * iz - 1.0f;
+    49	                            for (uint32_t y = box.y0; y <= box.y1; ++y) {
+    50	                                const float ny = float(y) * iy - 1.0f;
+    51	                                for (uint32_t x = box.x0; x <= box.x1; ++x) {
+    52	                                    if (detail3d::point_in_tetra(v, {float(x) * ix - 1.0f, ny, nz})) {
+    53	                                        const size_t i = ((size_t(z) * dy + y) * dx + x) * 4;
+    54	                                        sr += vol[i]; sg += vol[i+1]; sb += vol[i+2]; sa += vol[i+3];
+    55	                                        ++cnt;
+    56	                                    }
+    57	                                }
+    58	                            }
+    59	                        }
+    60	                        if (cnt == 0) continue;
+    61	                        c.r = uint8_t(sr / cnt); c.g = uint8_t(sg / cnt);
+    62	                        c.b = uint8_t(sb / cnt); c.a = uint8_t(sa / cnt);
+    63	
+    64	                        int64_t gain = 0;
+    65	                        for (uint32_t z = box.z0; z <= box.z1; ++z) {
+    66	                            const float nz = float(z) * iz - 1.0f;
+    67	                            for (uint32_t y = box.y0; y <= box.y1; ++y) {
+    68	                                const float ny = float(y) * iy - 1.0f;
+    69	                                for (uint32_t x = box.x0; x <= box.x1; ++x) {
+    70	                                    if (detail3d::point_in_tetra(v, {float(x) * ix - 1.0f, ny, nz})) {
+    71	                                        const size_t i = ((size_t(z) * dy + y) * dx + x) * 4;
+    72	                                        const int oe = std::abs(int(vol[i]) - int(canvas[f][i])) +
+    73	                                                       std::abs(int(vol[i+1]) - int(canvas[f][i+1])) +
+    74	                                                       std::abs(int(vol[i+2]) - int(canvas[f][i+2])) +
+    75	                                                       std::abs(int(vol[i+3]) - int(canvas[f][i+3]));
+    76	                                        const int ne = std::abs(int(vol[i]) - int(c.r)) +
+    77	                                                       std::abs(int(vol[i+1]) - int(c.g)) +
+    78	                                                       std::abs(int(vol[i+2]) - int(c.b)) +
+    79	                                                       std::abs(int(vol[i+3]) - int(c.a));
+    80	                                        gain += (oe - ne);
+    81	                                    }
+    82	                                }
+    83	                            }
+    84	                        }
+    85	
+    86	                        if (gain > 0) {
+    87	                            for (uint32_t z = box.z0; z <= box.z1; ++z) {
+    88	                                const float nz = float(z) * iz - 1.0f;
+    89	                                for (uint32_t y = box.y0; y <= box.y1; ++y) {
+    90	                                    const float ny = float(y) * iy - 1.0f;
+    91	                                    for (uint32_t x = box.x0; x <= box.x1; ++x) {
+    92	                                        if (detail3d::point_in_tetra(v, {float(x) * ix - 1.0f, ny, nz})) {
+    93	                                            const size_t i = ((size_t(z) * dy + y) * dx + x) * 4;
+    94	                                            canvas[f][i] = c.r; canvas[f][i+1] = c.g;
+    95	                                            canvas[f][i+2] = c.b; canvas[f][i+3] = c.a;
+    96	                                        }
+    97	                                    }
+    98	                                }
+    99	                            }
+   100	                            out.tetras.push_back(c);
+   101	                        }
+   102	                    }
+   103	                }
+   104	            }
+   105	        }
+   106	        scale *= 0.79370053f;
+   107	    }
+   108	    return out;
+   109	}
+   110	
+   111	inline double compare_tetra_indices(const TetraSceneArchive& q,
+   112	                                    const TetraSceneArchive& c,
+   113	                                    size_t top_k = 16) {
+   114	    const size_t n = std::min({top_k, q.tetras.size(), c.tetras.size()});
+   115	    if (n == 0) return 0.0;
+   116	    double sim = 0.0;
+   117	    for (size_t i = 0; i < n; ++i) {
+   118	        const auto& a = q.tetras[i];
+   119	        const auto& b = c.tetras[i];
+   120	        const double dp = std::hypot(a.tx - b.tx, a.ty - b.ty, a.tz - b.tz) * 0.35;
+   121	        const double ds = std::abs(a.scale - b.scale);
+   122	        const double dc = (std::abs(int(a.r) - int(b.r)) + std::abs(int(a.g) - int(b.g)) +
+   123	                           std::abs(int(a.b) - int(b.b)) + std::abs(int(a.a) - int(b.a))) / 1020.0;
+   124	        sim += 1.0 - std::min(1.0, (dp + ds + dc) / 3.0);
+   125	    }
+   126	    return sim / double(n);
+   127	}
+   128	
+   129	} // namespace igdc
+
+================================================================================
+FILE: include/tetra_math.hpp
+================================================================================
+     1	#pragma once
+     2	
+     3	#include <algorithm>
+     4	#include <cmath>
+     5	#include <cstdint>
+     6	
+     7	namespace igdc {
+     8	
+     9	struct RegularTetrahedron3D {
+    10	    float tx = 0.0f, ty = 0.0f, tz = 0.0f;
+    11	    float rx = 0.0f, ry = 0.0f, rz = 0.0f;
+    12	    float scale = 1.0f;
+    13	    uint8_t r = 0, g = 0, b = 0, a = 255;
+    14	    uint16_t start_frame = 0;
+    15	    uint16_t end_frame = 0;
+    16	};
+    17	
+    18	namespace detail3d {
+    19	
+    20	struct Vec3 { float x, y, z; };
+    21	struct AABB3D { uint32_t x0, x1, y0, y1, z0, z1; bool valid; };
+    22	
+    23	inline Vec3 sub(Vec3 a, Vec3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+    24	inline float dot(Vec3 a, Vec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+    25	inline Vec3 cross(Vec3 a, Vec3 b) {
+    26	    return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+    27	}
+    28	
+    29	inline void get_tetra_vertices(const RegularTetrahedron3D& t, Vec3 out[4]) {
+    30	    constexpr Vec3 loc[4] = {
+    31	        {1.0f, 1.0f, 1.0f}, {1.0f, -1.0f, -1.0f},
+    32	        {-1.0f, 1.0f, -1.0f}, {-1.0f, -1.0f, 1.0f}
+    33	    };
+    34	    const float cx = std::cos(t.rx), sx = std::sin(t.rx);
+    35	    const float cy = std::cos(t.ry), sy = std::sin(t.ry);
+    36	    const float cz = std::cos(t.rz), sz = std::sin(t.rz);
+    37	
+    38	    for (int i = 0; i < 4; ++i) {
+    39	        float x = loc[i].x * t.scale, y = loc[i].y * t.scale, z = loc[i].z * t.scale;
+    40	        float y1 = y * cx - z * sx, z1 = y * sx + z * cx;
+    41	        float x2 = x * cy + z1 * sy, z2 = -x * sy + z1 * cy;
+    42	        float x3 = x2 * cz - y1 * sz, y3 = x2 * sz + y1 * cz;
+    43	        out[i] = {t.tx + x3, t.ty + y3, t.tz + z2};
+    44	    }
+    45	}
+    46	
+    47	inline AABB3D compute_aabb_3d(const Vec3 v[4], uint32_t dx, uint32_t dy, uint32_t dz) {
+    48	    const float min_nx = std::min({v[0].x, v[1].x, v[2].x, v[3].x});
+    49	    const float max_nx = std::max({v[0].x, v[1].x, v[2].x, v[3].x});
+    50	    const float min_ny = std::min({v[0].y, v[1].y, v[2].y, v[3].y});
+    51	    const float max_ny = std::max({v[0].y, v[1].y, v[2].y, v[3].y});
+    52	    const float min_nz = std::min({v[0].z, v[1].z, v[2].z, v[3].z});
+    53	    const float max_nz = std::max({v[0].z, v[1].z, v[2].z, v[3].z});
+    54	
+    55	    if (max_nx < -1.0f || min_nx > 1.0f || max_ny < -1.0f ||
+    56	        min_ny > 1.0f || max_nz < -1.0f || min_nz > 1.0f) {
+    57	        return {0, 0, 0, 0, 0, 0, false};
+    58	    }
+    59	
+    60	    const int ix0 = std::max(0, int(std::floor((min_nx + 1.0f) * 0.5f * float(dx))));
+    61	    const int ix1 = std::min(int(dx) - 1, int(std::ceil((max_nx + 1.0f) * 0.5f * float(dx))));
+    62	    const int iy0 = std::max(0, int(std::floor((min_ny + 1.0f) * 0.5f * float(dy))));
+    63	    const int iy1 = std::min(int(dy) - 1, int(std::ceil((max_ny + 1.0f) * 0.5f * float(dy))));
+    64	    const int iz0 = std::max(0, int(std::floor((min_nz + 1.0f) * 0.5f * float(dz))));
+    65	    const int iz1 = std::min(int(dz) - 1, int(std::ceil((max_nz + 1.0f) * 0.5f * float(dz))));
+    66	
+    67	    if (ix0 > ix1 || iy0 > iy1 || iz0 > iz1) return {0, 0, 0, 0, 0, 0, false};
+    68	    return {uint32_t(ix0), uint32_t(ix1), uint32_t(iy0), uint32_t(iy1), uint32_t(iz0), uint32_t(iz1), true};
+    69	}
+    70	
+    71	inline bool same_side(Vec3 v1, Vec3 v2, Vec3 v3, Vec3 v4, Vec3 p) {
+    72	    const Vec3 n = cross(sub(v2, v1), sub(v3, v1));
+    73	    const float d4 = dot(n, sub(v4, v1)), dp = dot(n, sub(p, v1));
+    74	    return (d4 >= 0.0f && dp >= 0.0f) || (d4 <= 0.0f && dp <= 0.0f);
+    75	}
+    76	
+    77	inline bool point_in_tetra(const Vec3 v[4], Vec3 p) {
+    78	    return same_side(v[0], v[1], v[2], v[3], p) && same_side(v[1], v[2], v[3], v[0], p) &&
+    79	           same_side(v[2], v[3], v[0], v[1], p) && same_side(v[3], v[0], v[1], v[2], p);
+    80	}
+    81	
+    82	} // namespace detail3d
+    83	
+    84	} // namespace igdc
+
+================================================================================
+FILE: include/transforms.hpp
+================================================================================
+     1	#pragma once
+     2	
+     3	#include "igdc.hpp"
+     4	#include "enwik_transform.hpp"
+     5	#include <cstdint>
+     6	#include <span>
+     7	#include <vector>
+     8	
+     9	namespace igdc {
+    10	
+    11	inline std::vector<uint8_t> forward_db_transform(std::span<const uint8_t> input, size_t stride = 32) {
+    12	    if (input.size() < stride * 2) {
+    13	        return std::vector<uint8_t>(input.begin(), input.end());
+    14	    }
+    15	    const size_t rows = input.size() / stride;
+    16	    const size_t aligned_bytes = rows * stride;
+    17	    std::vector<uint8_t> out(input.size());
+    18	
+    19	    for (size_t col = 0; col < stride; ++col) {
+    20	        uint8_t prev = 0;
+    21	        for (size_t row = 0; row < rows; ++row) {
+    22	            const uint8_t val = input[row * stride + col];
+    23	            out[col * rows + row] = static_cast<uint8_t>(val - prev);
+    24	            prev = val;
+    25	        }
+    26	    }
+    27	    for (size_t i = aligned_bytes; i < input.size(); ++i) {
+    28	        out[i] = input[i];
+    29	    }
+    30	    return out;
+    31	}
+    32	
+    33	inline std::vector<uint8_t> inverse_db_transform(std::span<const uint8_t> input, size_t stride = 32) {
+    34	    if (input.size() < stride * 2) {
+    35	        return std::vector<uint8_t>(input.begin(), input.end());
+    36	    }
+    37	    const size_t rows = input.size() / stride;
+    38	    const size_t aligned_bytes = rows * stride;
+    39	    std::vector<uint8_t> out(input.size());
+    40	
+    41	    for (size_t col = 0; col < stride; ++col) {
+    42	        uint8_t acc = 0;
+    43	        for (size_t row = 0; row < rows; ++row) {
+    44	            acc = static_cast<uint8_t>(acc + input[col * rows + row]);
+    45	            out[row * stride + col] = acc;
+    46	        }
+    47	    }
+    48	    for (size_t i = aligned_bytes; i < input.size(); ++i) {
+    49	        out[i] = input[i];
+    50	    }
+    51	    return out;
+    52	}
+    53	
+    54	inline std::vector<uint8_t> forward_video4k_transform(std::span<const uint8_t> rgb) {
+    55	    const size_t pixels = rgb.size() / 3;
+    56	    if (pixels == 0) {
+    57	        return std::vector<uint8_t>(rgb.begin(), rgb.end());
+    58	    }
+    59	
+    60	    std::vector<uint8_t> out(rgb.size());
+    61	    uint8_t* y_plane  = out.data();
+    62	    uint8_t* co_plane = out.data() + pixels;
+    63	    uint8_t* cg_plane = out.data() + (2 * pixels);
+    64	
+    65	    uint8_t prev_y = 0, prev_co = 0, prev_cg = 0;
+    66	    for (size_t i = 0; i < pixels; ++i) {
+    67	        const int r = rgb[i * 3 + 0];
+    68	        const int g = rgb[i * 3 + 1];
+    69	        const int b = rgb[i * 3 + 2];
+    70	
+    71	        const uint8_t co = static_cast<uint8_t>(r - b);
+    72	        const int t = b + (static_cast<int8_t>(co) >> 1);
+    73	        const uint8_t cg = static_cast<uint8_t>(g - t);
+    74	        const uint8_t y  = static_cast<uint8_t>(t + (static_cast<int8_t>(cg) >> 1));
+    75	
+    76	        y_plane[i]  = static_cast<uint8_t>(y - prev_y);
+    77	        co_plane[i] = static_cast<uint8_t>(co - prev_co);
+    78	        cg_plane[i] = static_cast<uint8_t>(cg - prev_cg);
+    79	
+    80	        prev_y = y;
+    81	        prev_co = co;
+    82	        prev_cg = cg;
+    83	    }
+    84	
+    85	    for (size_t i = pixels * 3; i < rgb.size(); ++i) {
+    86	        out[i] = rgb[i];
+    87	    }
+    88	    return out;
+    89	}
+    90	
+    91	inline std::vector<uint8_t> inverse_video4k_transform(std::span<const uint8_t> planar) {
+    92	    const size_t pixels = planar.size() / 3;
+    93	    if (pixels == 0) {
+    94	        return std::vector<uint8_t>(planar.begin(), planar.end());
+    95	    }
+    96	
+    97	    std::vector<uint8_t> rgb(planar.size());
+    98	    const uint8_t* y_plane  = planar.data();
+    99	    const uint8_t* co_plane = planar.data() + pixels;
+   100	    const uint8_t* cg_plane = planar.data() + (2 * pixels);
+   101	
+   102	    uint8_t y = 0, co = 0, cg = 0;
+   103	    for (size_t i = 0; i < pixels; ++i) {
+   104	        y  = static_cast<uint8_t>(y + y_plane[i]);
+   105	        co = static_cast<uint8_t>(co + co_plane[i]);
+   106	        cg = static_cast<uint8_t>(cg + cg_plane[i]);
+   107	
+   108	        const int t = static_cast<int>(y) - (static_cast<int8_t>(cg) >> 1);
+   109	        const uint8_t g = static_cast<uint8_t>(cg + t);
+   110	        const uint8_t b = static_cast<uint8_t>(t - (static_cast<int8_t>(co) >> 1));
+   111	        const uint8_t r = static_cast<uint8_t>(co + b);
+   112	
+   113	        rgb[i * 3 + 0] = r;
+   114	        rgb[i * 3 + 1] = g;
+   115	        rgb[i * 3 + 2] = b;
+   116	    }
+   117	
+   118	    for (size_t i = pixels * 3; i < planar.size(); ++i) {
+   119	        rgb[i] = planar[i];
+   120	    }
+   121	    return rgb;
+   122	}
+   123	
+   124	inline std::vector<uint8_t> apply_forward_transform(std::span<const uint8_t> input, StreamType type) {
+   125	    switch (type) {
+   126	        case StreamType::Database:
+   127	            return forward_db_transform(input);
+   128	        case StreamType::Video4K:
+   129	            return forward_video4k_transform(input);
+   130	        case StreamType::TextEnwik:
+   131	            return forward_enwik_transform(input);
+   132	        default:
+   133	            return std::vector<uint8_t>(input.begin(), input.end());
+   134	    }
+   135	}
+   136	
+   137	inline std::vector<uint8_t> apply_inverse_transform(std::span<const uint8_t> input, StreamType type) {
+   138	    switch (type) {
+   139	        case StreamType::Database:
+   140	            return inverse_db_transform(input);
+   141	        case StreamType::Video4K:
+   142	            return inverse_video4k_transform(input);
+   143	        case StreamType::TextEnwik:
+   144	            return inverse_enwik_transform(input);
+   145	        default:
+   146	            return std::vector<uint8_t>(input.begin(), input.end());
+   147	    }
+   148	}
+   149	
+   150	} // namespace igdc
+
+================================================================================
+FILE: include/triangle_codec.hpp
+================================================================================
+     1	#pragma once
+     2	
+     3	#include "igdc.hpp"
+     4	#include <algorithm>
+     5	#include <cmath>
+     6	#include <cstdint>
+     7	#include <span>
+     8	#include <vector>
+     9	
+    10	namespace igdc {
+    11	
+    12	struct RightTriangle45 {
+    13	    float tx = 0.0f;
+    14	    float ty = 0.0f;
+    15	    float rotation_rad = 0.0f;
+    16	    float scale = 1.0f;
+    17	    uint8_t r = 0, g = 0, b = 0;
+    18	    uint16_t start_frame = 0;
+    19	    uint16_t end_frame = 0;
+    20	};
+    21	
+    22	struct TriangleImageArchive {
+    23	    uint32_t orig_width = 0;
+    24	    uint32_t orig_height = 0;
+    25	    uint16_t frame_count = 1;
+    26	    std::vector<RightTriangle45> triangles;
+    27	};
+    28	
+    29	namespace detail {
+    30	
+    31	struct Vec2 { float x, y; };
+    32	
+    33	struct AABB2D {
+    34	    uint32_t x0, x1, y0, y1;
+    35	    bool valid;
+    36	};
+    37	
+    38	inline void get_world_vertices(const RightTriangle45& tri, Vec2 out[3]) {
+    39	    constexpr Vec2 local[3] = {
+    40	        {-0.3333333f, -0.3333333f},
+    41	        { 0.6666667f, -0.3333333f},
+    42	        {-0.3333333f,  0.6666667f}
+    43	    };
+    44	    const float c = std::cos(tri.rotation_rad) * tri.scale;
+    45	    const float s = std::sin(tri.rotation_rad) * tri.scale;
+    46	    for (int i = 0; i < 3; ++i) {
+    47	        out[i].x = tri.tx + (local[i].x * c - local[i].y * s);
+    48	        out[i].y = tri.ty + (local[i].x * s + local[i].y * c);
+    49	    }
+    50	}
+    51	
+    52	inline AABB2D compute_aabb_2d(const Vec2 v[3], uint32_t w, uint32_t h) {
+    53	    const float min_nx = std::min({v[0].x, v[1].x, v[2].x});
+    54	    const float max_nx = std::max({v[0].x, v[1].x, v[2].x});
+    55	    const float min_ny = std::min({v[0].y, v[1].y, v[2].y});
+    56	    const float max_ny = std::max({v[0].y, v[1].y, v[2].y});
+    57	
+    58	    if (max_nx < -1.0f || min_nx > 1.0f || max_ny < -1.0f || min_ny > 1.0f) {
+    59	        return {0, 0, 0, 0, false};
+    60	    }
+    61	
+    62	    const float hw = 0.5f * float(w);
+    63	    const float hh = 0.5f * float(h);
+    64	
+    65	    const int ix0 = std::max(0, int(std::floor((min_nx + 1.0f) * hw)));
+    66	    const int ix1 = std::min(int(w) - 1, int(std::ceil((max_nx + 1.0f) * hw)));
+    67	    const int iy0 = std::max(0, int(std::floor((min_ny + 1.0f) * hh)));
+    68	    const int iy1 = std::min(int(h) - 1, int(std::ceil((max_ny + 1.0f) * hh)));
+    69	
+    70	    if (ix0 > ix1 || iy0 > iy1) return {0, 0, 0, 0, false};
+    71	    return {uint32_t(ix0), uint32_t(ix1), uint32_t(iy0), uint32_t(iy1), true};
+    72	}
+    73	
+    74	inline float edge_fn(const Vec2& a, const Vec2& b, float px, float py) {
+    75	    return (px - a.x) * (b.y - a.y) - (py - a.y) * (b.x - a.x);
+    76	}
+    77	
+    78	inline bool point_in_triangle(const Vec2 v[3], float px, float py) {
+    79	    const float w0 = edge_fn(v[1], v[2], px, py);
+    80	    const float w1 = edge_fn(v[2], v[0], px, py);
+    81	    const float w2 = edge_fn(v[0], v[1], px, py);
+    82	    return (w0 >= 0.0f && w1 >= 0.0f && w2 >= 0.0f) ||
+    83	           (w0 <= 0.0f && w1 <= 0.0f && w2 <= 0.0f);
+    84	}
+    85	
+    86	} // namespace detail
+    87	
+    88	inline TriangleImageArchive encode_lossy_triangles(std::span<const uint8_t> rgb,
+    89	                                                   uint32_t width,
+    90	                                                   uint32_t height,
+    91	                                                   float target_ratio = 20.0f) {
+    92	    TriangleImageArchive out{width, height, 1, {}};
+    93	    if (width == 0 || height == 0 || rgb.size() < size_t(width) * height * 3) return out;
+    94	
+    95	    const size_t raw_bytes = size_t(width) * height * 3;
+    96	    const size_t budget = std::max<size_t>(sizeof(RightTriangle45) * 4,
+    97	                                           size_t(raw_bytes / std::max(1.0f, target_ratio)));
+    98	    const size_t max_tris = budget / sizeof(RightTriangle45);
+    99	
+   100	    std::vector<uint8_t> canvas(raw_bytes, 128);
+   101	    const float inv_hw = 2.0f / float(width);
+   102	    const float inv_hh = 2.0f / float(height);
+   103	    float scale = 1.4f;
+   104	    constexpr float kAngles[4] = {0.0f, 0.78539816f, 1.5707963f, 2.3561945f};
+   105	
+   106	    while (out.triangles.size() < max_tris && scale >= 0.03f) {
+   107	        const float step = std::max(0.08f, scale * 0.5f);
+   108	        for (float ty = -0.9f; ty <= 0.9f && out.triangles.size() < max_tris; ty += step) {
+   109	            for (float tx = -0.9f; tx <= 0.9f && out.triangles.size() < max_tris; tx += step) {
+   110	                RightTriangle45 best{};
+   111	                int64_t best_gain = 0;
+   112	
+   113	                for (float ang : kAngles) {
+   114	                    RightTriangle45 cand{tx, ty, ang, scale, 0, 0, 0, 0, 0};
+   115	                    detail::Vec2 v[3];
+   116	                    detail::get_world_vertices(cand, v);
+   117	                    const auto box = detail::compute_aabb_2d(v, width, height);
+   118	                    if (!box.valid) continue;
+   119	
+   120	                    uint64_t sr = 0, sg = 0, sb = 0, cnt = 0;
+   121	                    for (uint32_t y = box.y0; y <= box.y1; ++y) {
+   122	                        const float ny = float(y) * inv_hh - 1.0f;
+   123	                        for (uint32_t x = box.x0; x <= box.x1; ++x) {
+   124	                            const float nx = float(x) * inv_hw - 1.0f;
+   125	                            if (detail::point_in_triangle(v, nx, ny)) {
+   126	                                const size_t i = (size_t(y) * width + x) * 3;
+   127	                                sr += rgb[i]; sg += rgb[i + 1]; sb += rgb[i + 2];
+   128	                                ++cnt;
+   129	                            }
+   130	                        }
+   131	                    }
+   132	                    if (cnt == 0) continue;
+   133	                    cand.r = uint8_t(sr / cnt);
+   134	                    cand.g = uint8_t(sg / cnt);
+   135	                    cand.b = uint8_t(sb / cnt);
+   136	
+   137	                    int64_t gain = 0;
+   138	                    for (uint32_t y = box.y0; y <= box.y1; ++y) {
+   139	                        const float ny = float(y) * inv_hh - 1.0f;
+   140	                        for (uint32_t x = box.x0; x <= box.x1; ++x) {
+   141	                            const float nx = float(x) * inv_hw - 1.0f;
+   142	                            if (detail::point_in_triangle(v, nx, ny)) {
+   143	                                const size_t i = (size_t(y) * width + x) * 3;
+   144	                                const int oe = std::abs(int(rgb[i]) - int(canvas[i])) +
+   145	                                               std::abs(int(rgb[i+1]) - int(canvas[i+1])) +
+   146	                                               std::abs(int(rgb[i+2]) - int(canvas[i+2]));
+   147	                                const int ne = std::abs(int(rgb[i]) - int(cand.r)) +
+   148	                                               std::abs(int(rgb[i+1]) - int(cand.g)) +
+   149	                                               std::abs(int(rgb[i+2]) - int(cand.b));
+   150	                                gain += (oe - ne);
+   151	                            }
+   152	                        }
+   153	                    }
+   154	                    if (gain > best_gain) { best_gain = gain; best = cand; }
+   155	                }
+   156	
+   157	                if (best_gain > 0) {
+   158	                    detail::Vec2 v[3];
+   159	                    detail::get_world_vertices(best, v);
+   160	                    const auto box = detail::compute_aabb_2d(v, width, height);
+   161	                    for (uint32_t y = box.y0; y <= box.y1; ++y) {
+   162	                        const float ny = float(y) * inv_hh - 1.0f;
+   163	                        for (uint32_t x = box.x0; x <= box.x1; ++x) {
+   164	                            const float nx = float(x) * inv_hw - 1.0f;
+   165	                            if (detail::point_in_triangle(v, nx, ny)) {
+   166	                                const size_t i = (size_t(y) * width + x) * 3;
+   167	                                canvas[i] = best.r; canvas[i+1] = best.g; canvas[i+2] = best.b;
+   168	                            }
+   169	                        }
+   170	                    }
+   171	                    out.triangles.push_back(best);
+   172	                }
+   173	            }
+   174	        }
+   175	        scale *= 0.70710678f;
+   176	    }
+   177	    return out;
+   178	}
+   179	
+   180	inline std::vector<uint8_t> render_lossy_triangles(const TriangleImageArchive& arch,
+   181	                                                   uint32_t w, uint32_t h, uint16_t frame = 0) {
+   182	    std::vector<uint8_t> canvas(size_t(w) * h * 3, 128);
+   183	    if (w == 0 || h == 0) return canvas;
+   184	    const float inv_hw = 2.0f / float(w);
+   185	    const float inv_hh = 2.0f / float(h);
+   186	
+   187	    for (const auto& tri : arch.triangles) {
+   188	        if (frame < tri.start_frame || frame > tri.end_frame) continue;
+   189	        detail::Vec2 v[3];
+   190	        detail::get_world_vertices(tri, v);
+   191	        const auto box = detail::compute_aabb_2d(v, w, h);
+   192	        if (!box.valid) continue;
+   193	
+   194	        for (uint32_t y = box.y0; y <= box.y1; ++y) {
+   195	            const float ny = float(y) * inv_hh - 1.0f;
+   196	            for (uint32_t x = box.x0; x <= box.x1; ++x) {
+   197	                const float nx = float(x) * inv_hw - 1.0f;
+   198	                if (detail::point_in_triangle(v, nx, ny)) {
+   199	                    const size_t i = (size_t(y) * w + x) * 3;
+   200	                    canvas[i] = tri.r; canvas[i+1] = tri.g; canvas[i+2] = tri.b;
+   201	                }
+   202	            }
+   203	        }
+   204	    }
+   205	    return canvas;
+   206	}
+   207	
+   208	inline double compare_triangle_indices(const TriangleImageArchive& q,
+   209	                                       const TriangleImageArchive& c,
+   210	                                       size_t top_k = 16) {
+   211	    const size_t n = std::min({top_k, q.triangles.size(), c.triangles.size()});
+   212	    if (n == 0) return 0.0;
+   213	    double sim = 0.0;
+   214	    for (size_t i = 0; i < n; ++i) {
+   215	        const auto& a = q.triangles[i];
+   216	        const auto& b = c.triangles[i];
+   217	        const double dp = std::hypot(a.tx - b.tx, a.ty - b.ty) * 0.5;
+   218	        const double ds = std::abs(a.scale - b.scale);
+   219	        const double dc = (std::abs(int(a.r) - int(b.r)) +
+   220	                           std::abs(int(a.g) - int(b.g)) +
+   221	                           std::abs(int(a.b) - int(b.b))) / 765.0;
+   222	        sim += 1.0 - std::min(1.0, (dp + ds + dc) / 3.0);
+   223	    }
+   224	    return sim / double(n);
+   225	}
+   226	
+   227	} // namespace igdc
+   228	
+
+================================================================================
+FILE: include/video_gop_codec.hpp
+================================================================================
+     1	
+     2	#pragma once
+     3	
+     4	#include "igdc.hpp"
+     5	#include "transforms.hpp"
+     6	#include <cstdint>
+     7	#include <cstring>
+     8	#include <span>
+     9	#include <stdexcept>
+    10	#include <vector>
+    11	
+    12	namespace igdc {
+    13	
+    14	#pragma pack(push, 1)
+    15	struct ChangedPixelDelta {
+    16	    uint32_t pixel_index; // Linear pixel offset in 4K frame
+    17	    uint8_t dy;           // Reversible Y delta
+    18	    uint8_t du;           // Reversible U (Co) delta
+    19	    uint8_t dv;           // Reversible V (Cg) delta
+    20	};
+    21	
+    22	struct VideoGopHeader {
+    23	    uint32_t width = 3840;
+    24	    uint32_t height = 2160;
+    25	    uint16_t fps = 60;
+    26	    uint16_t frame_count = 180; // 3 seconds @ 60 fps = 1 I-frame + 179 S-frames
+    27	    uint32_t iframe_igdc_size = 0;
+    28	};
+    29	#pragma pack(pop)
+    30	
+    31	// Encode up to 180 RGB24 frames (3-second GOP @ 60fps):
+    32	// Frame 0 -> Lossless YUV (YCoCg-R) I-Frame compressed with IGDC
+    33	// Frames 1..N-1 -> Sparse S-Frames recording only changed pixels via IGDC
+    34	inline std::vector<uint8_t> compress_video_gop_lossless(const std::vector<std::vector<uint8_t>>& rgb_frames,
+    35	                                                        uint32_t width,
+    36	                                                        uint32_t height,
+    37	                                                        uint16_t fps = 60) {
+    38	    if (rgb_frames.empty() || rgb_frames.size() > 180) {
+    39	        throw std::invalid_argument("Video GOP must contain 1 to 180 frames (3s @ 60fps)");
+    40	    }
+    41	
+    42	    const size_t pixels = static_cast<size_t>(width) * height;
+    43	    const size_t frame_bytes = pixels * 3;
+    44	    for (const auto& f : rgb_frames) {
+    45	        if (f.size() != frame_bytes) {
+    46	            throw std::invalid_argument("Frame buffer size does not match width * height * 3");
+    47	        }
+    48	    }
+    49	
+    50	    VideoGopHeader gop{};
+    51	    gop.width = width;
+    52	    gop.height = height;
+    53	    gop.fps = fps;
+    54	    gop.frame_count = static_cast<uint16_t>(rgb_frames.size());
+    55	
+    56	    // 1. Frame 0: Lossless YUV (YCoCg-R) I-Frame
+    57	    std::vector<uint8_t> prev_yuv = forward_video4k_transform(rgb_frames[0]);
+    58	    std::vector<uint8_t> iframe_blob = igdc::compress(prev_yuv, StreamType::Database);
+    59	    gop.iframe_igdc_size = static_cast<uint32_t>(iframe_blob.size());
+    60	
+    61	    // 2. Frames 1..179: Signal-delta S-Frames (record only changed pixels from previous frame)
+    62	    std::vector<std::vector<uint8_t>> sframe_blobs;
+    63	    sframe_blobs.reserve(rgb_frames.size() - 1);
+    64	
+    65	    for (size_t f = 1; f < rgb_frames.size(); ++f) {
+    66	        std::vector<uint8_t> cur_yuv = forward_video4k_transform(rgb_frames[f]);
+    67	        std::vector<ChangedPixelDelta> changes;
+    68	
+    69	        const uint8_t* py = prev_yuv.data();
+    70	        const uint8_t* pu = prev_yuv.data() + pixels;
+    71	        const uint8_t* pv = prev_yuv.data() + (2 * pixels);
+    72	
+    73	        const uint8_t* cy = cur_yuv.data();
+    74	        const uint8_t* cu = cur_yuv.data() + pixels;
+    75	        const uint8_t* cv = cur_yuv.data() + (2 * pixels);
+    76	
+    77	        for (uint32_t p = 0; p < pixels; ++p) {
+    78	            if (cy[p] != py[p] || cu[p] != pu[p] || cv[p] != pv[p]) {
+    79	                changes.push_back(ChangedPixelDelta{
+    80	                    p,
+    81	                    static_cast<uint8_t>(cy[p] - py[p]),
+    82	                    static_cast<uint8_t>(cu[p] - pu[p]),
+    83	                    static_cast<uint8_t>(cv[p] - pv[p])
+    84	                });
+    85	            }
+    86	        }
+    87	
+    88	        const uint8_t* raw_ptr = reinterpret_cast<const uint8_t*>(changes.data());
+    89	        const size_t raw_len = changes.size() * sizeof(ChangedPixelDelta);
+    90	        sframe_blobs.push_back(igdc::compress(std::span<const uint8_t>(raw_ptr, raw_len), StreamType::Database));
+    91	
+    92	        prev_yuv = std::move(cur_yuv);
+    93	    }
+    94	
+    95	    // Serialize GOP container
+    96	    size_t total_size = sizeof(VideoGopHeader) + iframe_blob.size() +
+    97	                        (sframe_blobs.size() * sizeof(uint32_t));
+    98	    for (const auto& sb : sframe_blobs) total_size += sb.size();
+    99	
+   100	    std::vector<uint8_t> out(total_size);
+   101	    size_t cursor = 0;
+   102	
+   103	    std::memcpy(out.data() + cursor, &gop, sizeof(VideoGopHeader));
+   104	    cursor += sizeof(VideoGopHeader);
+   105	
+   106	    std::memcpy(out.data() + cursor, iframe_blob.data(), iframe_blob.size());
+   107	    cursor += iframe_blob.size();
+   108	
+   109	    for (const auto& sb : sframe_blobs) {
+   110	        const uint32_t sz = static_cast<uint32_t>(sb.size());
+   111	        std::memcpy(out.data() + cursor, &sz, sizeof(uint32_t));
+   112	        cursor += sizeof(uint32_t);
+   113	        if (sz > 0) {
+   114	            std::memcpy(out.data() + cursor, sb.data(), sz);
+   115	            cursor += sz;
+   116	        }
+   117	    }
+   118	
+   119	    return out;
+   120	}
+   121	
+   122	// Decode 3-second GOP back to exact lossless RGB24 frames
+   123	inline std::vector<std::vector<uint8_t>> decompress_video_gop_lossless(std::span<const uint8_t> gop_archive) {
+   124	    if (gop_archive.size() < sizeof(VideoGopHeader)) {
+   125	        throw std::runtime_error("Invalid VideoGopArchive: header too small");
+   126	    }
+   127	
+   128	    VideoGopHeader gop{};
+   129	    std::memcpy(&gop, gop_archive.data(), sizeof(VideoGopHeader));
+   130	    size_t cursor = sizeof(VideoGopHeader);
+   131	
+   132	    const size_t pixels = static_cast<size_t>(gop.width) * gop.height;
+   133	    std::vector<std::vector<uint8_t>> frames;
+   134	    frames.reserve(gop.frame_count);
+   135	
+   136	    // 1. Restore Frame 0 (I-Frame)
+   137	    std::vector<uint8_t> cur_yuv = igdc::decompress(gop_archive.subspan(cursor, gop.iframe_igdc_size));
+   138	    cursor += gop.iframe_igdc_size;
+   139	    frames.push_back(inverse_video4k_transform(cur_yuv));
+   140	
+   141	    // 2. Apply S-Frame sparse pixel changes for frames 1..frame_count-1
+   142	    for (uint16_t f = 1; f < gop.frame_count; ++f) {
+   143	        uint32_t sz = 0;
+   144	        std::memcpy(&sz, gop_archive.data() + cursor, sizeof(uint32_t));
+   145	        cursor += sizeof(uint32_t);
+   146	
+   147	        std::vector<uint8_t> raw_changes = igdc::decompress(gop_archive.subspan(cursor, sz));
+   148	        cursor += sz;
+   149	
+   150	        const size_t count = raw_changes.size() / sizeof(ChangedPixelDelta);
+   151	        const auto* deltas = reinterpret_cast<const ChangedPixelDelta*>(raw_changes.data());
+   152	
+   153	        uint8_t* cy = cur_yuv.data();
+   154	        uint8_t* cu = cur_yuv.data() + pixels;
+   155	        uint8_t* cv = cur_yuv.data() + (2 * pixels);
+   156	
+   157	        for (size_t i = 0; i < count; ++i) {
+   158	            const uint32_t p = deltas[i].pixel_index;
+   159	            cy[p] = static_cast<uint8_t>(cy[p] + deltas[i].dy);
+   160	            cu[p] = static_cast<uint8_t>(cu[p] + deltas[i].du);
+   161	            cv[p] = static_cast<uint8_t>(cv[p] + deltas[i].dv);
+   162	        }
+   163	
+   164	        frames.push_back(inverse_video4k_transform(cur_yuv));
+   165	    }
+   166	
+   167	    return frames;
+   168	}
+   169	
+   170	} // namespace igdc
+
+================================================================================
+FILE: src/igdc_engine.cpp
+================================================================================
+     1	#include "igdc.hpp"
+     2	#include "bit_vector.hpp"
+     3	#include "bit_ops.hpp"
+     4	#include "transforms.hpp"
+     5	#include "swap_codec.hpp"
+     6	
+     7	#include <algorithm>
+     8	#include <bit>
+     9	#include <cstdint>
+    10	#include <cstring>
+    11	#include <stdexcept>
+    12	#include <vector>
+    13	
+    14	namespace igdc {
+    15	
+    16	std::vector<uint8_t> compress(std::span<const uint8_t> input, StreamType type) {
+    17	    ArchiveHeader header{};
+    18	    header.type = type;
+    19	    header.original_size = input.size();
+    20	
+    21	    if (input.empty()) {
+    22	        header.compressed_size = sizeof(ArchiveHeader);
+    23	        std::vector<uint8_t> out(sizeof(ArchiveHeader));
+    24	        std::memcpy(out.data(), &header, sizeof(ArchiveHeader));
+    25	        return out;
+    26	    }
+    27	
+    28	    std::vector<uint8_t> transformed = apply_forward_transform(input, type);
+    29	
+    30	    PreparedBitVector pbv = prepare_bit_vector(transformed);
+    31	    const uint64_t L = pbv.stats.padded_bit_length;
+    32	    const uint32_t N = static_cast<uint32_t>(std::countr_zero(L));
+    33	    const uint64_t zero_count = pbv.stats.zero_count;
+    34	
+    35	    PrefixPopcount pop_table;
+    36	    pop_table.build(pbv.words);
+    37	
+    38	    std::vector<uint32_t> counts(N, 0);
+    39	    std::vector<std::vector<uint32_t>> level_swaps(N);
+    40	
+    41	    for (int32_t k = static_cast<int32_t>(N) - 1; k >= 1; --k) {
+    42	        const uint32_t uk = static_cast<uint32_t>(k);
+    43	        const uint32_t level_idx = (N - 1U) - uk;
+    44	        const uint32_t index_bits = N - uk;
+    45	        const uint64_t num_blocks = 1ULL << index_bits;
+    46	
+    47	        bool progress = true;
+    48	        while (progress) {
+    49	            progress = false;
+    50	
+    51	            const auto [first_one, last_zero] = find_active_bounds(pbv.words, L);
+    52	            if (first_one >= last_zero || first_one >= zero_count) {
+    53	                break;
+    54	            }
+    55	
+    56	            const uint64_t start_block = (first_one >> uk);
+    57	            const uint64_t end_block = std::min(num_blocks - 1ULL, (last_zero >> uk) + 1ULL);
+    58	
+    59	            int64_t best_gain_k = 0;
+    60	            uint32_t best_idx_k = 0;
+    61	            for (uint64_t i = start_block; i < end_block; ++i) {
+    62	                const int64_t g = evaluate_swap_gain_fast(
+    63	                    pbv.words, pop_table, uk, static_cast<uint32_t>(i), zero_count);
+    64	                if (g > best_gain_k) {
+    65	                    best_gain_k = g;
+    66	                    best_idx_k = static_cast<uint32_t>(i);
+    67	                }
+    68	            }
+    69	
+    70	            if (best_gain_k <= 0) {
+    71	                break;
+    72	            }
+    73	
+    74	            const uint32_t lower_k = uk - 1U;
+    75	            const uint32_t lower_index_bits = N - lower_k;
+    76	            const uint64_t lower_blocks = 1ULL << lower_index_bits;
+    77	            const uint64_t low_start = (first_one >> lower_k);
+    78	            const uint64_t low_end = std::min(lower_blocks - 1ULL, (last_zero >> lower_k) + 1ULL);
+    79	
+    80	            int64_t best_gain_lower = 0;
+    81	            for (uint64_t j = low_start; j < low_end; ++j) {
+    82	                const int64_t g_low = evaluate_swap_gain_fast(
+    83	                    pbv.words, pop_table, lower_k, static_cast<uint32_t>(j), zero_count);
+    84	                if (g_low > best_gain_lower) {
+    85	                    best_gain_lower = g_low;
+    86	                }
+    87	            }
+    88	
+    89	            if (best_gain_lower * static_cast<int64_t>(index_bits) >
+    90	                best_gain_k * static_cast<int64_t>(lower_index_bits)) {
+    91	                break;
+    92	            }
+    93	
+    94	            swap_adjacent_blocks(pbv.words, &pop_table, uk, best_idx_k);
+    95	            level_swaps[level_idx].push_back(best_idx_k);
+    96	            counts[level_idx]++;
+    97	            progress = true;
+    98	        }
+    99	    }
+   100	
+   101	    {
+   102	        const uint32_t level_idx = N - 1U;
+   103	        uint64_t next_zero_slot = 0;
+   104	        while (next_zero_slot < zero_count && get_bit(pbv.words, next_zero_slot) == 0ULL) {
+   105	            ++next_zero_slot;
+   106	        }
+   107	
+   108	        for (uint64_t pos = zero_count; pos < L && next_zero_slot < zero_count; ++pos) {
+   109	            if (get_bit(pbv.words, pos) == 0ULL) {
+   110	                for (uint64_t cur = pos; cur > next_zero_slot; --cur) {
+   111	                    const uint32_t swap_idx = static_cast<uint32_t>(cur - 1ULL);
+   112	                    level_swaps[level_idx].push_back(swap_idx);
+   113	                    counts[level_idx]++;
+   114	                }
+   115	                set_bit(pbv.words, next_zero_slot, 0ULL);
+   116	                set_bit(pbv.words, pos, 1ULL);
+   117	                while (next_zero_slot < zero_count && get_bit(pbv.words, next_zero_slot) == 0ULL) {
+   118	                    ++next_zero_slot;
+   119	                }
+   120	            }
+   121	        }
+   122	    }
+   123	
+   124	    BitWriter raw_writer;
+   125	    for (uint32_t level_idx = 0; level_idx < N; ++level_idx) {
+   126	        const uint32_t uk = (N - 1U) - level_idx;
+   127	        const uint32_t index_bits = N - uk;
+   128	        for (uint32_t swap_idx : level_swaps[level_idx]) {
+   129	            raw_writer.write(swap_idx, index_bits);
+   130	        }
+   131	    }
+   132	
+   133	    std::vector<uint8_t> entropy_bytes = encode_swaps_entropy(level_swaps);
+   134	    const bool use_entropy = (entropy_bytes.size() < raw_writer.bytes.size());
+   135	    const std::vector<uint8_t>& swap_payload = use_entropy ? entropy_bytes : raw_writer.bytes;
+   136	
+   137	    const uint8_t flags = static_cast<uint8_t>(use_entropy ? 2U : 0U);
+   138	    const uint32_t swap_payload_size = static_cast<uint32_t>(swap_payload.size());
+   139	
+   140	    const size_t metadata_size = sizeof(ArchiveHeader) + sizeof(uint8_t) + sizeof(uint64_t)
+   141	                               + sizeof(uint8_t) + sizeof(uint32_t) + (N * sizeof(uint32_t));
+   142	    const size_t total_size = metadata_size + swap_payload.size();
+   143	    header.compressed_size = total_size;
+   144	
+   145	    std::vector<uint8_t> archive(total_size);
+   146	    size_t cursor = 0;
+   147	
+   148	    std::memcpy(archive.data() + cursor, &header, sizeof(ArchiveHeader));
+   149	    cursor += sizeof(ArchiveHeader);
+   150	
+   151	    const uint8_t n_byte = static_cast<uint8_t>(N);
+   152	    std::memcpy(archive.data() + cursor, &n_byte, sizeof(uint8_t));
+   153	    cursor += sizeof(uint8_t);
+   154	
+   155	    std::memcpy(archive.data() + cursor, &zero_count, sizeof(uint64_t));
+   156	    cursor += sizeof(uint64_t);
+   157	
+   158	    std::memcpy(archive.data() + cursor, &flags, sizeof(uint8_t));
+   159	    cursor += sizeof(uint8_t);
+   160	
+   161	    std::memcpy(archive.data() + cursor, &swap_payload_size, sizeof(uint32_t));
+   162	    cursor += sizeof(uint32_t);
+   163	
+   164	    std::memcpy(archive.data() + cursor, counts.data(), N * sizeof(uint32_t));
+   165	    cursor += N * sizeof(uint32_t);
+   166	
+   167	    if (!swap_payload.empty()) {
+   168	        std::memcpy(archive.data() + cursor, swap_payload.data(), swap_payload.size());
+   169	    }
+   170	
+   171	    return archive;
+   172	}
+   173	
+   174	std::vector<uint8_t> decompress(std::span<const uint8_t> archive) {
+   175	    if (archive.size() < sizeof(ArchiveHeader)) {
+   176	        throw std::runtime_error("Invalid IGDC archive: header too small");
+   177	    }
+   178	
+   179	    ArchiveHeader header{};
+   180	    std::memcpy(&header, archive.data(), sizeof(ArchiveHeader));
+   181	    if (std::memcmp(header.magic, "IGDC", 4) != 0) {
+   182	        throw std::runtime_error("Invalid IGDC archive: bad magic bytes");
+   183	    }
+   184	
+   185	    if (header.original_size == 0) {
+   186	        return {};
+   187	    }
+   188	
+   189	    size_t cursor = sizeof(ArchiveHeader);
+   190	    const uint8_t N = archive[cursor++];
+   191	
+   192	    uint64_t zero_count = 0;
+   193	    std::memcpy(&zero_count, archive.data() + cursor, sizeof(uint64_t));
+   194	    cursor += sizeof(uint64_t);
+   195	
+   196	    const uint8_t flags = archive[cursor++];
+   197	    const bool use_entropy = (flags & 2U) != 0;
+   198	
+   199	    uint32_t swap_payload_size = 0;
+   200	    std::memcpy(&swap_payload_size, archive.data() + cursor, sizeof(uint32_t));
+   201	    cursor += sizeof(uint32_t);
+   202	
+   203	    std::vector<uint32_t> counts(N);
+   204	    std::memcpy(counts.data(), archive.data() + cursor, N * sizeof(uint32_t));
+   205	    cursor += N * sizeof(uint32_t);
+   206	
+   207	    const uint64_t L = 1ULL << N;
+   208	    const size_t num_words = static_cast<size_t>((L + 63ULL) / 64ULL);
+   209	    std::vector<uint64_t> words(num_words, ~0ULL);
+   210	
+   211	    std::vector<std::vector<uint32_t>> level_swaps(N);
+   212	    if (use_entropy) {
+   213	        level_swaps = decode_swaps_entropy(archive.subspan(cursor, swap_payload_size), counts);
+   214	    } else {
+   215	        BitReader reader{archive.subspan(cursor, swap_payload_size), 0};
+   216	        for (uint32_t level_idx = 0; level_idx < N; ++level_idx) {
+   217	            const uint32_t uk = (N - 1U) - level_idx;
+   218	            const uint32_t index_bits = N - uk;
+   219	            level_swaps[level_idx].resize(counts[level_idx]);
+   220	            for (uint32_t s = 0; s < counts[level_idx]; ++s) {
+   221	                level_swaps[level_idx][s] = reader.read(index_bits);
+   222	            }
+   223	        }
+   224	    }
+   225	
+   226	    for (uint64_t pos = 0; pos < zero_count; ++pos) {
+   227	        set_bit(words, pos, 0ULL);
+   228	    }
+   229	
+   230	    for (int32_t level_idx = static_cast<int32_t>(N) - 1; level_idx >= 0; --level_idx) {
+   231	        const uint32_t uk = (N - 1U) - static_cast<uint32_t>(level_idx);
+   232	        const auto& swaps = level_swaps[static_cast<size_t>(level_idx)];
+   233	        for (auto it = swaps.rbegin(); it != swaps.rend(); ++it) {
+   234	            swap_adjacent_blocks(words, nullptr, uk, *it);
+   235	        }
+   236	    }
+   237	
+   238	    std::vector<uint8_t> transformed(static_cast<size_t>(header.original_size));
+   239	    for (size_t i = 0; i < transformed.size(); ++i) {
+   240	        const size_t word_idx = i / 8;
+   241	        const size_t bit_shift = (i % 8) * 8;
+   242	        transformed[i] = static_cast<uint8_t>((words[word_idx] >> bit_shift) & 0xFFULL);
+   243	    }
+   244	
+   245	    return apply_inverse_transform(transformed, header.type);
+   246	}
+   247	
+   248	} // namespace igdc
+
+================================================================================
+FILE: src/main.cpp
+================================================================================
+     1	#include "igdc.hpp"
+     2	#include "media_db.hpp"
+     3	#include <chrono>
+     4	#include <cstring>
+     5	#include <fstream>
+     6	#include <iostream>
+     7	#include <string_view>
+     8	#include <vector>
+     9	
+    10	namespace {
+    11	
+    12	std::vector<uint8_t> read_file(const std::string& path) {
+    13	    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    14	    if (!file) throw std::runtime_error("Failed to open file: " + path);
+    15	    auto size = file.tellg();
+    16	    file.seekg(0, std::ios::beg);
+    17	    std::vector<uint8_t> buffer(static_cast<size_t>(size));
+    18	    if (size > 0) file.read(reinterpret_cast<char*>(buffer.data()), size);
+    19	    return buffer;
+    20	}
+    21	
+    22	void write_file(const std::string& path, std::span<const uint8_t> data) {
+    23	    std::ofstream file(path, std::ios::binary);
+    24	    if (!file) throw std::runtime_error("Failed to write file: " + path);
+    25	    file.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+    26	}
+    27	
+    28	igdc::StreamType parse_stream_type(std::string_view flag) {
+    29	    if (flag == "--db") return igdc::StreamType::Database;
+    30	    if (flag == "--video4k") return igdc::StreamType::Video4K;
+    31	    if (flag == "--enwik") return igdc::StreamType::TextEnwik;
+    32	    return igdc::StreamType::GenericBinary;
+    33	}
+    34	
+    35	const char* stream_type_name(igdc::StreamType type) {
+    36	    switch (type) {
+    37	        case igdc::StreamType::Database: return "Database (Columnar+Delta)";
+    38	        case igdc::StreamType::Video4K:  return "Video4K (YCoCg-R+Spatial)";
+    39	        case igdc::StreamType::TextEnwik:return "Text (Enwik)";
+    40	        default:                         return "GenericBinary";
+    41	    }
+    42	}
+    43	
+    44	int run_media_demo() {
+    45	    igdc::MultimodalDB db;
+    46	
+    47	    // 1. Insert 2D Image (32x32 RGB)
+    48	    std::vector<uint8_t> img(32 * 32 * 3, 60);
+    49	    auto id_img = db.insert("disneyland_castle_2d", igdc::MediaKind::Image2D, {32, 32, 1, 1, 3}, img, 15.0f);
+    50	
+    51	    // 2. Insert 2D Video (16x16 RGB, 6 frames)
+    52	    std::vector<uint8_t> vid(16 * 16 * 6 * 3, 100);
+    53	    vid[16 * 16 * 3 + 10] = 220;
+    54	    auto id_vid = db.insert("parade_video_gop", igdc::MediaKind::Video2D, {16, 16, 1, 6, 3}, vid, 15.0f);
+    55	
+    56	    // 3. Insert 3D Volume (8x8x8 RGBA)
+    57	    std::vector<uint8_t> vol3d(8 * 8 * 8 * 4, 180);
+    58	    auto id_3d = db.insert("matterhorn_3d", igdc::MediaKind::Scene3D, {8, 8, 8, 1, 4}, vol3d, 20.0f);
+    59	
+    60	    // 4. Insert 4D Spatiotemporal Sequence (8x8x8x2 RGBA)
+    61	    std::vector<uint8_t> vol4d(8 * 8 * 8 * 2 * 4, 90);
+    62	    auto id_4d = db.insert("fireworks_4d", igdc::MediaKind::Scene4D, {8, 8, 8, 2, 4}, vol4d, 20.0f);
+    63	
+    64	    // Save & reload .bdb database
+    65	    db.save_db("briansdb_snapshot.bdb");
+    66	    igdc::MultimodalDB reloaded;
+    67	    reloaded.load_db("briansdb_snapshot.bdb");
+    68	
+    69	    // Test all 4 cross-modal geometric searches:
+    70	    // (A) Image -> Image
+    71	    auto hit_img2img = reloaded.search_2d(reloaded.get_record(0).index_2d, false);
+    72	    // (B) Image -> Video (single frame query sliding across video frames)
+    73	    auto hit_img2vid = reloaded.search_2d(reloaded.get_record(0).index_2d, true);
+    74	    // (C) Video Clip -> Video (multi-frame clip sliding across video frames)
+    75	    auto hit_vid2vid = reloaded.search_2d(reloaded.get_record(1).index_2d, true);
+    76	    // (D) 3D/4D Clip -> 3D/4D Space
+    77	    auto hit_4d24d   = reloaded.search_3d4d(reloaded.get_record(3).index_3d4d);
+    78	
+    79	    auto clip_img = reloaded.extract_clip_igdc(id_img, {4, 20, 4, 20, 0, 1, 0, 1});
+    80	    auto clip_vid = reloaded.extract_clip_igdc(id_vid, {0, 8, 0, 8, 0, 1, 0, 4});
+    81	    auto clip_3d  = reloaded.extract_clip_igdc(id_3d,  {1, 5, 1, 5, 1, 5, 0, 1});
+    82	    auto clip_4d  = reloaded.extract_clip_igdc(id_4d,  {2, 6, 2, 6, 2, 6, 0, 2});
+    83	
+    84	    std::cout << "BriansDB (.bdb) Reloaded: " << reloaded.size() << " assets\n"
+    85	              << "  [1] Image->Image Top:     " << hit_img2img.front().label
+    86	              << " (score=" << hit_img2img.front().score << ")\n"
+    87	              << "  [2] Image->Video Top:     " << hit_img2vid.front().label
+    88	              << " @ frame " << hit_img2vid.front().matched_frame_offset
+    89	              << " (score=" << hit_img2vid.front().score << ")\n"
+    90	              << "  [3] VideoClip->Video Top: " << hit_vid2vid.front().label
+    91	              << " @ frame " << hit_vid2vid.front().matched_frame_offset
+    92	              << " (score=" << hit_vid2vid.front().score << ")\n"
+    93	              << "  [4] 3D/4DClip->4D Top:    " << hit_4d24d.front().label
+    94	              << " @ frame " << hit_4d24d.front().matched_frame_offset
+    95	              << " (score=" << hit_4d24d.front().score << ")\n"
+    96	              << "Clips -> Img: " << clip_img.size() << "B | Vid: " << clip_vid.size()
+    97	              << "B | 3D: " << clip_3d.size() << "B | 4D: " << clip_4d.size() << "B\n";
+    98	    return 0;
+    99	}
+   100	
+   101	} // namespace
+   102	
+   103	int main(int argc, char* argv[]) {
+   104	    if (argc >= 2 && std::string_view(argv[1]) == "demo-media") {
+   105	        return run_media_demo();
+   106	    }
+   107	    if (argc < 3) {
+   108	        std::cout << "IGDC - I'm Going To Disneyland Compression (BriansDB)\n"
+   109	                  << "Usage:\n"
+   110	                  << "  igdc c <input_file> <output.igdc> [--db|--video4k|--enwik]\n"
+   111	                  << "  igdc d <input.igdc> <output_file>\n"
+   112	                  << "  igdc b <input_file> [--db|--video4k|--enwik]\n"
+   113	                  << "  igdc demo-media\n";
+   114	        return 1;
+   115	    }
+   116	
+   117	    const std::string mode = argv[1];
+   118	    try {
+   119	        if (mode == "c") {
+   120	            if (argc < 4) throw std::runtime_error("Missing output path");
+   121	            igdc::StreamType type = (argc >= 5) ? parse_stream_type(argv[4]) : igdc::StreamType::GenericBinary;
+   122	            auto input = read_file(argv[2]);
+   123	            auto compressed = igdc::compress(input, type);
+   124	            write_file(argv[3], compressed);
+   125	            std::cout << "[" << stream_type_name(type) << "] Compressed "
+   126	                      << input.size() << " -> " << compressed.size() << " bytes\n";
+   127	        } else if (mode == "d") {
+   128	            if (argc < 4) throw std::runtime_error("Missing output path");
+   129	            auto archive = read_file(argv[2]);
+   130	            auto restored = igdc::decompress(archive);
+   131	            write_file(argv[3], restored);
+   132	            std::cout << "Decompressed " << archive.size() << " -> " << restored.size() << " bytes\n";
+   133	        } else if (mode == "b") {
+   134	            igdc::StreamType type = (argc >= 4) ? parse_stream_type(argv[3]) : igdc::StreamType::GenericBinary;
+   135	            auto input = read_file(argv[2]);
+   136	            auto t0 = std::chrono::high_resolution_clock::now();
+   137	            auto compressed = igdc::compress(input, type);
+   138	            auto t1 = std::chrono::high_resolution_clock::now();
+   139	            auto restored = igdc::decompress(compressed);
+   140	            auto t2 = std::chrono::high_resolution_clock::now();
+   141	
+   142	            bool lossless = (input.size() == restored.size()) &&
+   143	                            (std::memcmp(input.data(), restored.data(), input.size()) == 0);
+   144	            double comp_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+   145	            double decomp_ms = std::chrono::duration<double, std::milli>(t2 - t1).count();
+   146	            double ratio = input.empty() ? 1.0 : static_cast<double>(input.size()) / compressed.size();
+   147	
+   148	            std::cout << "Mode:         " << stream_type_name(type) << "\n"
+   149	                      << "Original:     " << input.size() << " bytes\n"
+   150	                      << "Compressed:   " << compressed.size() << " bytes (" << ratio << "x)\n"
+   151	                      << "Compress:     " << comp_ms << " ms\n"
+   152	                      << "Decompress:   " << decomp_ms << " ms\n"
+   153	                      << "Verification: " << (lossless ? "PASS (100% Lossless)" : "FAIL (Mismatch!)") << "\n";
+   154	            if (!lossless) return 2;
+   155	        }
+   156	    } catch (const std::exception& ex) {
+   157	        std::cerr << "Error: " << ex.what() << "\n";
+   158	        return 1;
+   159	    }
+   160	    return 0;
+   161	}
+

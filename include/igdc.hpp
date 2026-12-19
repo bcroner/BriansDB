@@ -17,7 +17,7 @@ enum class StreamType : uint8_t {
 #pragma pack(push, 1)
 struct ArchiveHeader {
     char magic[4] = {'I', 'G', 'D', 'C'};
-    uint8_t version = 1;
+    uint8_t version = 2;
     StreamType type = StreamType::GenericBinary;
     uint64_t original_size = 0;
     uint64_t compressed_size = 0;
