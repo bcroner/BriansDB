@@ -10,8 +10,9 @@
 //   * the 3 previous bits,
 //   * if a row length is given (images: width in bits), the 3 bits above and
 //     the bit two rows above,
-//   * if side information is given (images: a 0..3 summary of the higher bit
-//     planes of the same pixel), that value.
+//   * if side information is given, that value (0..15). Images and video pass
+//     a 0..3 summary of the higher bit planes of the same sample; video adds
+//     4 x a 0..3 class of the previous frame's error at that sample.
 // Two predictions (a small and a large context) are mixed in the logistic
 // domain by an online-trained mixer, and the decoder repeats every step, so
 // the coding is exact.
@@ -67,7 +68,7 @@ public:
     // the large table grows with the input: 2^10 .. 2^20 entries
     Model(uint32_t row, bool use_side, uint64_t L)
         : row_(row), side_(use_side), lbits_(L <= 1024 ? 10 : std::min<uint32_t>(20, 64 - __builtin_clzll(L - 1))),
-          small_(1u << 12), large_(1u << lbits_) {}
+          small_(1u << 14), large_(1u << lbits_) {}
 
     // ctx bits come from already-coded bits of the vector `b`
     void set_context(const std::vector<uint64_t>& b, uint64_t p, bool zero_zone, uint8_t side) {
@@ -85,12 +86,12 @@ public:
         }
         const uint32_t s = side_ ? side : 0;
         const uint32_t z = zero_zone ? 1 : 0;
-        c1_ = (z << 11) | (s << 9) | (w << 8) | (ww << 7) | (n << 6) | (nw << 5) | (ne << 4) | (nn << 3);
-        c2_ = (z << 19) | (s << 17) | (w << 16) | (ww << 15) | (www << 14) | (n << 13) | (nw << 12) | (ne << 11) |
+        c1_ = ((s >> 2) << 12) | (z << 11) | ((s & 3) << 9) | (w << 8) | (ww << 7) | (n << 6) | (nw << 5) | (ne << 4) | (nn << 3);
+        c2_ = ((s >> 2) << 20) | (z << 19) | ((s & 3) << 17) | (w << 16) | (ww << 15) | (www << 14) | (n << 13) | (nw << 12) | (ne << 11) |
               (nn << 10) | (nww << 9) | (nee << 8) | (uint32_t(p >= 4 ? bit(p - 4) : 0) << 7) |
               (uint32_t(rows && p >= 2 * uint64_t(row_) + 1 ? bit(p - 2 * uint64_t(row_) - 1) : 0) << 6) |
               (uint32_t(rows && p >= 2 * uint64_t(row_) ? bit(p - 2 * uint64_t(row_) + 1) : 0) << 5);
-        c1_ &= (1u << 12) - 1;
+        c1_ &= (1u << 14) - 1;
         c2_ = (c2_ ^ (c2_ >> lbits_)) & ((1u << lbits_) - 1);
         st_[0] = stretch(small_[c1_].p12());
         st_[1] = stretch(large_[c2_].p12());
@@ -161,7 +162,7 @@ private:
     uint32_t x1 = 0, x2 = 0xFFFFFFFFu, x = 0;
 };
 
-inline uint8_t side_at(std::span<const uint8_t> side, uint64_t p) { return p < side.size() ? side[p] & 3 : 0; }
+inline uint8_t side_at(std::span<const uint8_t> side, uint64_t p) { return p < side.size() ? side[p] & 15 : 0; }
 
 // words: the bit vector after the swap phase, L bits; positions below zero_count form the zero zone
 inline std::vector<uint8_t> encode(const std::vector<uint64_t>& words, uint64_t L, uint64_t zero_count,

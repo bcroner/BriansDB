@@ -152,3 +152,41 @@ Random and long-range-repetitive data are unchanged.
 Tests: `tests/image_test.cpp` (94 images and edge cases) plus the existing suites.
 
     g++ -std=c++20 -O2 -Iinclude tests/image_test.cpp src/igdc_engine.cpp -o image_test && ./image_test
+
+## Lossless video (`include/video_lossless.hpp`)
+
+Planar YUV 4:2:0 frames (the layout decoded camera and streaming video uses).
+Each plane of each frame is coded like an image channel: predict each sample,
+map the errors, split into bit planes, code each with the IGDC core and the
+adaptive fix-up coder. Per plane and frame, the encoder picks the prediction
+with the lowest estimated cost (one byte):
+
+- MED or blended spatial prediction (as for images);
+- blended spatio-temporal prediction: the 11 spatial rules plus 8 rules from
+  earlier frames (same position; previous frame plus the change seen at the
+  left, upper and gradient neighbours; average of the last two frames). Rule
+  weights use recent error at the four decoded neighbours and, at the same
+  position, in the previous frame;
+- the same on a motion-compensated previous frame (16x16 luma blocks, +-8
+  pixels, vectors stored per frame).
+
+From the second frame on, the fix-up coder also gets the previous frame's error
+class at the same sample as context (images are unaffected: they pass none).
+
+First 20 frames of each test clip, decoded to YUV 4:2:0, all bit-identical after decoding:
+
+| clip | raw | IGDC video | FFV1 | x264 lossless (veryslow) | x265 lossless (slow) |
+|---|---|---|---|---|---|
+| 1080x1920, 24 fps | 62.2 MB | 11.56 MB | 11.78 MB | 10.82 MB | 12.15 MB |
+| 1080x1920, 30 fps | 62.2 MB | 15.16 MB | 20.18 MB | 14.39 MB | 14.12 MB |
+| 3840x2160, 60 fps | 248.8 MB | 13.44 MB | 27.98 MB | 10.65 MB | 11.09 MB |
+
+IGDC beats FFV1 on all three and x265 on the first. Speed is the weak point:
+about 2.5 s per 1080p frame to encode and 1.5 s to decode (one core), against
+under a second for the whole clip with FFV1. Tried without gain: 8x8 motion
+blocks, a +-16 search range.
+
+    video_bench clip.yuv 1080 1920 20      (from tests/video_bench.cpp)
+    ffmpeg -i clip.mp4 -frames:v 20 -f rawvideo -pix_fmt yuv420p clip.yuv
+
+Tests: `tests/video_test.cpp` (48 synthetic clips, odd sizes, with and without motion).

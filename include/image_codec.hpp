@@ -301,14 +301,17 @@ inline double residual_cost(const std::vector<uint8_t>& r) {
 
 // The 8 bit planes of one channel's mapped residuals, each an IGDC archive
 // preceded by its length.
-inline std::vector<uint8_t> encode_channel(const std::vector<uint8_t>& r, uint32_t w) {
+// extra: optional per-sample context 0..3 known to the decoder (video: the
+// previous frame's error class), combined into the coder's side information.
+inline std::vector<uint8_t> encode_channel(const std::vector<uint8_t>& r, uint32_t w,
+                                           const std::vector<uint8_t>* extra = nullptr) {
     const size_t n = r.size();
     std::vector<uint8_t> out, side(n);
     for (int bit = 7; bit >= 0; --bit) {
         std::vector<uint8_t> plane((n + 7) / 8, 0);
         for (size_t i = 0; i < n; ++i) {
             plane[i >> 3] |= static_cast<uint8_t>(((r[i] >> bit) & 1U) << (i & 7));
-            side[i] = static_cast<uint8_t>(std::min(3, r[i] >> (bit + 1)));
+            side[i] = static_cast<uint8_t>(std::min(3, r[i] >> (bit + 1)) | (extra ? ((*extra)[i] & 3) << 2 : 0));
         }
         const std::vector<uint8_t> a = igdc::compress(plane, StreamType::GenericBinary, CodingHint{w, side});
         put<uint32_t>(out, static_cast<uint32_t>(a.size()));
@@ -406,12 +409,14 @@ inline std::vector<uint8_t> compress(std::span<const uint8_t> input) {
 }
 
 // Reads the 8 plane archives of one channel and rebuilds its mapped residuals.
-inline std::vector<uint8_t> decode_channel(std::span<const uint8_t> archive, size_t& cur, size_t n, uint32_t w) {
+inline std::vector<uint8_t> decode_channel(std::span<const uint8_t> archive, size_t& cur, size_t n, uint32_t w,
+                                           const std::vector<uint8_t>* extra = nullptr) {
     std::vector<uint8_t> r(n, 0), side(n);
     for (int bit = 7; bit >= 0; --bit) {
         const uint32_t len = take<uint32_t>(archive, cur);
         if (len > archive.size() - cur) throw std::runtime_error("Invalid IGDC image archive: plane");
-        for (size_t i = 0; i < n; ++i) side[i] = static_cast<uint8_t>(std::min(3, r[i] >> (bit + 1)));
+        for (size_t i = 0; i < n; ++i)
+            side[i] = static_cast<uint8_t>(std::min(3, r[i] >> (bit + 1)) | (extra ? ((*extra)[i] & 3) << 2 : 0));
         const std::vector<uint8_t> plane = igdc::decompress(archive.subspan(cur, len), CodingHint{w, side});
         cur += len;
         if (plane.size() != (n + 7) / 8) throw std::runtime_error("Invalid IGDC image archive: plane size");

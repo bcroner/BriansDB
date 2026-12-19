@@ -20,7 +20,10 @@ add_executable(igdc
 
 # Tests: lossless round-trips, media database persistence, search consistency.
 enable_testing()
-foreach(test_name roundtrip_test media_db_test search_order_test image_test)
+foreach(test_name roundtrip_test media_db_test search_order_test image_test video_test)
     add_executable(${test_name} tests/${test_name}.cpp src/igdc_engine.cpp)
     add_test(NAME ${test_name} COMMAND ${test_name})
 endforeach()
+
+# Lossless video benchmark on raw YUV 4:2:0 files: video_bench file.yuv width height frames
+add_executable(video_bench tests/video_bench.cpp src/igdc_engine.cpp)
