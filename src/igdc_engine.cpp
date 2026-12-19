@@ -3,6 +3,8 @@
 #include "bit_ops.hpp"
 #include "transforms.hpp"
 #include "swap_codec.hpp"
+#include "image_codec.hpp"
+#include "fixup_coder.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -46,6 +48,7 @@ constexpr uint8_t kFlagStored = 1U;
 constexpr uint8_t kFlagEntropySwaps = 2U;
 constexpr uint8_t kFlagOnesBitmap = 4U;
 constexpr uint8_t kFlagZerosBitmap = 8U;
+constexpr uint8_t kFlagCodedFixups = 16U;  // fix-up lists arithmetic coded (fixup_coder.hpp)
 
 // Bits needed to list m positions out of a range of `range` with Elias-gamma
 // coded gaps, estimated as about 2*log2(mean gap) + 1 bits each.
@@ -134,6 +137,15 @@ std::vector<uint8_t> stored_archive(std::span<const uint8_t> input, ArchiveHeade
 } // namespace
 
 std::vector<uint8_t> compress(std::span<const uint8_t> input, StreamType type) {
+    return compress(input, type, CodingHint{});
+}
+
+std::vector<uint8_t> decompress(std::span<const uint8_t> archive) {
+    return decompress(archive, CodingHint{});
+}
+
+std::vector<uint8_t> compress(std::span<const uint8_t> input, StreamType type, const CodingHint& hint) {
+    if (type == StreamType::Image) return image::compress(input);
     ArchiveHeader header{};
     header.type = type;
     header.original_size = input.size();
@@ -241,10 +253,14 @@ std::vector<uint8_t> compress(std::span<const uint8_t> input, StreamType type) {
     const uint64_t fixup_count = ones_in_zero_zone.size();
 
     bool ones_bitmap = false, zeros_bitmap = false;
-    const std::vector<uint8_t> ones_bytes =
+    std::vector<uint8_t> ones_bytes =
         encode_positions(ones_in_zero_zone, 0, zero_count, ones_bitmap);
-    const std::vector<uint8_t> zeros_bytes =
+    std::vector<uint8_t> zeros_bytes =
         encode_positions(zeros_in_one_zone, zero_count, L - zero_count, zeros_bitmap);
+
+    // Alternative: code both lists with the adaptive context model; keep the smaller.
+    std::vector<uint8_t> coded = fixup::encode(pbv.words, L, zero_count, hint.row_bits, hint.side);
+    const bool use_coded = coded.size() + 5 < ones_bytes.size() + zeros_bytes.size();
 
     BitWriter raw_writer;
     for (uint32_t level_idx = 0; level_idx < N; ++level_idx) {
@@ -260,6 +276,11 @@ std::vector<uint8_t> compress(std::span<const uint8_t> input, StreamType type) {
     if (use_entropy) flags |= kFlagEntropySwaps;
     if (ones_bitmap) flags |= kFlagOnesBitmap;
     if (zeros_bitmap) flags |= kFlagZerosBitmap;
+    if (use_coded) {
+        flags = static_cast<uint8_t>((flags & kFlagEntropySwaps) | kFlagCodedFixups);
+        ones_bytes = std::move(coded);
+        zeros_bytes.clear();
+    }
 
     std::vector<uint8_t> archive;
     put(archive, header);
@@ -272,6 +293,10 @@ std::vector<uint8_t> compress(std::span<const uint8_t> input, StreamType type) {
     put(archive, static_cast<uint32_t>(swap_payload.size()));
     put(archive, static_cast<uint32_t>(ones_bytes.size()));
     put(archive, static_cast<uint32_t>(zeros_bytes.size()));
+    if (use_coded) {
+        put(archive, hint.row_bits);
+        archive.push_back(hint.side.empty() ? 0 : 1);
+    }
     archive.insert(archive.end(), swap_payload.begin(), swap_payload.end());
     archive.insert(archive.end(), ones_bytes.begin(), ones_bytes.end());
     archive.insert(archive.end(), zeros_bytes.begin(), zeros_bytes.end());
@@ -285,7 +310,7 @@ std::vector<uint8_t> compress(std::span<const uint8_t> input, StreamType type) {
     return archive;
 }
 
-std::vector<uint8_t> decompress(std::span<const uint8_t> archive) {
+std::vector<uint8_t> decompress(std::span<const uint8_t> archive, const CodingHint& hint) {
     size_t cursor = 0;
     const ArchiveHeader header = get<ArchiveHeader>(archive, cursor);
     if (std::memcmp(header.magic, "IGDC", 4) != 0) {
@@ -294,6 +319,7 @@ std::vector<uint8_t> decompress(std::span<const uint8_t> archive) {
     if (header.version != 2) {
         throw std::runtime_error("Unsupported IGDC archive version");
     }
+    if (header.type == StreamType::Image) return image::decompress(archive);
     const uint8_t flags = get<uint8_t>(archive, cursor);
 
     if (flags & kFlagStored) {
@@ -313,6 +339,14 @@ std::vector<uint8_t> decompress(std::span<const uint8_t> archive) {
     const uint32_t swap_bytes = get<uint32_t>(archive, cursor);
     const uint32_t ones_bytes = get<uint32_t>(archive, cursor);
     const uint32_t zeros_bytes = get<uint32_t>(archive, cursor);
+    uint32_t row_bits = 0;
+    bool uses_side = false;
+    if (flags & kFlagCodedFixups) {
+        row_bits = get<uint32_t>(archive, cursor);
+        uses_side = get<uint8_t>(archive, cursor) != 0;
+        if (uses_side && hint.side.empty())
+            throw std::runtime_error("IGDC archive needs side information to decode");
+    }
 
     const uint64_t L = 1ULL << N;
     if (transformed_size * 8ULL > L || zero_count > L ||
@@ -344,12 +378,17 @@ std::vector<uint8_t> decompress(std::span<const uint8_t> archive) {
     for (uint64_t pos = 0; pos < zero_count; ++pos) set_bit(words, pos, 0ULL);
 
     // Undo phase 2.
+    if (flags & kFlagCodedFixups) {
+        fixup::decode(ones_span, words, L, zero_count, row_bits,
+                      uses_side ? hint.side : std::span<const uint8_t>{});
+    } else {
     const auto ones_pos = decode_positions(ones_span, 0, zero_count, fixup_count,
                                            (flags & kFlagOnesBitmap) != 0);
     const auto zeros_pos = decode_positions(zeros_span, zero_count, L - zero_count, fixup_count,
                                             (flags & kFlagZerosBitmap) != 0);
     for (uint64_t p : ones_pos) set_bit(words, p, 1ULL);
     for (uint64_t p : zeros_pos) set_bit(words, p, 0ULL);
+    }
 
     // Undo phase 1: finest level first, each level's swaps in reverse order.
     for (int32_t level_idx = static_cast<int32_t>(N) - 1; level_idx >= 0; --level_idx) {

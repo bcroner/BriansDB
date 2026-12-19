@@ -11,7 +11,8 @@ enum class StreamType : uint8_t {
     GenericBinary = 0,
     Database      = 1,
     Video4K       = 2,
-    TextEnwik     = 3
+    TextEnwik     = 3,
+    Image         = 4   // 8-bit PGM/PPM, see image_codec.hpp
 };
 
 #pragma pack(push, 1)
@@ -24,8 +25,18 @@ struct ArchiveHeader {
 };
 #pragma pack(pop)
 
+// Optional modelling hints for the fix-up coder. The same hint must be given to
+// decompress. row_bits: bits per row for 2-D data (0 = none). side: one value
+// 0..3 per bit position, known to the decoder in advance (empty = none).
+struct CodingHint {
+    uint32_t row_bits = 0;
+    std::span<const uint8_t> side{};
+};
+
 // Core compression & decompression entry points
 std::vector<uint8_t> compress(std::span<const uint8_t> input, StreamType type = StreamType::GenericBinary);
 std::vector<uint8_t> decompress(std::span<const uint8_t> archive);
+std::vector<uint8_t> compress(std::span<const uint8_t> input, StreamType type, const CodingHint& hint);
+std::vector<uint8_t> decompress(std::span<const uint8_t> archive, const CodingHint& hint);
 
 } // namespace igdc

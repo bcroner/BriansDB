@@ -76,3 +76,79 @@ Both now call `match_shapes`:
 | 3D scene shifted 1-2 voxels finds the original first | 186/192 | 190/192 |
 
     g++ -std=c++20 -O2 -Iinclude tests/search_order_test.cpp src/igdc_engine.cpp -o search_order_test && ./search_order_test
+
+## Image mode (`--image`, `include/image_codec.hpp`)
+
+Lossless 8-bit grayscale and RGB images, given as binary PGM (P5) or PPM (P6):
+
+1. RGB is decorrelated reversibly to G, R-G, B-G.
+2. Each pixel is predicted from its left, upper and upper-left neighbours (the
+   median edge detector from JPEG-LS), and the prediction error is mapped so
+   small errors become small numbers.
+3. The errors of each channel are split into 8 bit planes, and the IGDC core
+   sorts each plane on its own, since each plane has its own 0/1 balance.
+   Each plane is given the image width and the higher planes of the same pixels
+   as context for the fix-up coder below.
+
+Prediction: for each channel the encoder tries two predictors and keeps the one
+that compresses smaller (one byte per channel records the choice):
+
+- MED, the median edge detector from JPEG-LS.
+- Blended: 11 simple rules (left, up, up-right, up-left, the plane through
+  three neighbours, two averages, two slope continuations, and others), each
+  weighted by the inverse square of its recent error on the four
+  already-decoded neighbours. Integer arithmetic only.
+
+On the test photos, green always picks blending and the two colour-difference
+channels always pick MED.
+
+Cross-channel prediction (RGB, archive flag 4): channels are coded in the order
+G, R, B. Besides coding R-G and B-G, the encoder can code R or B directly, with
+the prediction corrected by k/4 times the prediction error of G, of R, or of their
+average at the same pixel (k = 1..8). It ranks all 2 + 2x8 options for R and
+2 + 2x8x3 for B by a quick entropy estimate, fully encodes the best 3 and keeps
+the smallest. One byte per channel records the choice. On the test photos:
+astronaut uses 0.75 x G for R and 1.75 x the G/R average for B; coffee uses
+0.75 x G and 1.0 x G; rocket keeps R-G and B-G. Letting the blend weigh the
+correction per pixel (each rule plus a corrected twin) was tried and came out
+slightly larger (1,340 vs 1,336 KB), so it is not used.
+
+    igdc c photo.ppm photo.igdc --image
+
+## Adaptive fix-up coder (archive flag 16, `include/fixup_coder.hpp`)
+
+On images, nearly all of an archive's bytes were the fix-up lists (the block
+swaps recorded 3 to 9 swaps per plane). The lists can now be coded with a binary
+arithmetic coder: every position of the swapped bit vector is coded as
+"misplaced or not", predicted from bits the decoder already has (zone, the
+previous bits, the bits one and two rows above when a row length is known, and
+side information when given). Two context models are mixed online. The encoder
+keeps whichever is smaller: this or the gap/bitmap lists. Archives without
+flag 16 decode exactly as before.
+
+`igdc::CodingHint` (row length, side information) passes the context to
+`compress` and `decompress`; image mode uses it.
+
+Six standard test photos (3,039 KB raw):
+
+| photo | raw | MED, lists | + adaptive coder | + blended prediction | + cross-channel | PNG | WebP lossless |
+|---|---|---|---|---|---|---|---|
+| camera | 256 KB | 140 KB | 125 KB | 123 KB | 123 KB | 136 KB | 120 KB |
+| astronaut | 768 KB | 398 KB | 355 KB | 349 KB | 341 KB | 412 KB | 318 KB |
+| coffee | 703 KB | 400 KB | 359 KB | 350 KB | 348 KB | 431 KB | 328 KB |
+| brick | 256 KB | 109 KB | 92 KB | 90 KB | 90 KB | 104 KB | 94 KB |
+| gravel | 256 KB | 194 KB | 183 KB | 177 KB | 177 KB | 188 KB | 183 KB |
+| rocket | 800 KB | 325 KB | 258 KB | 256 KB | 256 KB | 295 KB | 241 KB |
+| total | 3,039 KB | 1,566 KB | 1,374 KB | 1,345 KB | 1,336 KB | 1,568 KB | 1,286 KB |
+
+Colour photos now take about 1.5-2 s to compress (the encoder tries many
+cross-channel settings); decompression is unchanged.
+
+Other data (generic mode, 1 MB files): independent bits with 10% ones went from
+643,590 to 494,017 bytes (order-0 limit 491,777; xz 508,240). 10 MB of English
+text in `--enwik` mode went from 2,824,680 to 2,336,268 bytes (gzip 2,081,301).
+Random and long-range-repetitive data are unchanged.
+
+Tests: `tests/image_test.cpp` (94 images and edge cases) plus the existing suites.
+
+    g++ -std=c++20 -O2 -Iinclude tests/image_test.cpp src/igdc_engine.cpp -o image_test && ./image_test
