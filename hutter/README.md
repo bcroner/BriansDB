@@ -36,5 +36,19 @@ result; a binary arithmetic coder codes the bit.
 | + 16M-slot tables | 876,048 | -20.9% |
 | + fast-adapting probability per context | 812,202 | -26.6% |
 
-Speed: about 43 s per 10 MB (one core), about 70 minutes for 1 GB.
-Next: measure on enwik9 itself, then Wikipedia-specific preprocessing.
+## On the real data (enwik9 checked: md5 e206c3450ac99950df65bf70ef61a12d)
+
+| file | tcm | xz -9e | gzip -9 |
+|---|---|---|---|
+| first 10 MB of enwik9 | 2,132,403 (21.3%) | 2,720,256 | 3,685,296 |
+| enwik8 (first 100 MB) | 19,935,295 (19.9%) | 24,831,648 | |
+
+enwik8: compress 573 s, decompress 513 s, 1.5 GB RAM, round trip exact.
+At that speed enwik9 takes about 1.6 hours each way, so about 30 times more
+computation per byte fits in the prize's 50-hour budget.
+
+Target: under 99,420,425 bytes for enwik9 including the decompressor, i.e.
+under about 9.9% of the input.
+
+Next: Wikipedia-specific preprocessing (word dictionary, capitalization flags,
+markup and entity handling), then heavier models using the time budget.
