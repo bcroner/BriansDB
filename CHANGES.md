@@ -190,3 +190,31 @@ blocks, a +-16 search range.
     ffmpeg -i clip.mp4 -frames:v 20 -f rawvideo -pix_fmt yuv420p clip.yuv
 
 Tests: `tests/video_test.cpp` (48 synthetic clips, odd sizes, with and without motion).
+
+## Media database stores video with IGDC video (`include/media_db.hpp`)
+
+- `Video2D` records are now stored losslessly with IGDC video, all frames, any
+  channel count (`video::encode_interleaved`, stream tag "IGDP"). With 3 or more
+  channels, R, G, B are coded as G, R-G, B-G at full resolution, which is exactly
+  reversible. The triangle search index is unchanged (RGB, first 180 frames).
+- **Bug fixed:** the old video path kept only the first 180 frames, so a clip
+  reaching past frame 180 read beyond the stored frames (AddressSanitizer:
+  heap-buffer-overflow in `extract_clip_igdc`). New records keep every frame;
+  for records saved by older versions, such a clip now raises an error.
+- Old `.bdb` files still load and decode: their video blobs are recognised by
+  not starting with "IGDP" and go through the original GOP decoder.
+- Grayscale, RGBA and other non-RGB videos used to fall back to the generic
+  per-bit tables; they now use IGDC video too.
+
+20 real frames (test clip 1 scaled to 270x480, RGB), stored size:
+
+| | size | of raw |
+|---|---|---|
+| raw | 7.78 MB | 100% |
+| old GOP codec | 10.23 MB | 131.5% (larger than raw: every changed pixel costs 7 bytes, and in real video almost every pixel changes a little) |
+| IGDC video | 2.14 MB | 27.5% |
+
+Tests (`tests/media_db_test.cpp`): a 200-frame video read in full and as a
+partial clip past frame 180, grayscale and RGBA videos, save and reload. A
+`.bdb` written by the previous version was checked to load and decode
+bit-identically.

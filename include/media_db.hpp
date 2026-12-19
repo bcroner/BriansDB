@@ -5,6 +5,7 @@
 #include "triangle_codec.hpp"
 #include "tetra_codec.hpp"
 #include "video_gop_codec.hpp"
+#include "video_lossless.hpp"
 #include "db_serializer.hpp"
 #include "media_search.hpp"
 #include <algorithm>
@@ -27,6 +28,9 @@ struct MediaRecord {
     MediaKind kind = MediaKind::Image2D;
     Dimensions4D dims{};
     std::vector<SparseBitTable> bit_tables;
+    // Video2D: all frames, lossless. New records hold an IGDC video stream
+    // ("IGDP", video_lossless.hpp); records saved by older versions hold the
+    // original GOP format (video_gop_codec.hpp, first 180 frames only).
     std::vector<uint8_t> lossless_video_gop;
     TriangleImageArchive index_2d;
     TetraSceneArchive index_3d4d;
@@ -49,20 +53,23 @@ public:
         if (raw.size() != exp) throw std::invalid_argument("Tensor size mismatch");
 
         MediaRecord rec{next_id_++, std::move(label), kind, dims, {}, {}, {}, {}};
-        if (kind == MediaKind::Video2D && dims.channels == 3) {
-            const size_t fb = size_t(dims.width) * dims.height * 3;
-            const uint32_t gf = std::min<uint32_t>(180, dims.frames);
-            std::vector<std::vector<uint8_t>> frames(gf);
-            rec.index_2d = {dims.width, dims.height, uint16_t(gf), {}};
-            for (uint32_t f = 0; f < gf; ++f) {
-                frames[f].assign(raw.begin() + f * fb, raw.begin() + (f + 1) * fb);
-                auto ft = encode_lossy_triangles(frames[f], dims.width, dims.height, ratio);
-                for (auto& tri : ft.triangles) {
-                    tri.start_frame = tri.end_frame = uint16_t(f);
-                    rec.index_2d.triangles.push_back(tri);
+        if (kind == MediaKind::Video2D && dims.depth == 1) {
+            if (dims.channels == 3) {
+                // search index: triangles of the first 180 frames
+                const size_t fb = size_t(dims.width) * dims.height * 3;
+                const uint32_t gf = std::min<uint32_t>(180, dims.frames);
+                rec.index_2d = {dims.width, dims.height, uint16_t(gf), {}};
+                for (uint32_t f = 0; f < gf; ++f) {
+                    auto ft = encode_lossy_triangles(raw.subspan(f * fb, fb), dims.width, dims.height, ratio);
+                    for (auto& tri : ft.triangles) {
+                        tri.start_frame = tri.end_frame = uint16_t(f);
+                        rec.index_2d.triangles.push_back(tri);
+                    }
                 }
             }
-            rec.lossless_video_gop = compress_video_gop_lossless(frames, dims.width, dims.height, 60);
+            // lossless storage: every frame, IGDC video
+            rec.lossless_video_gop =
+                video::encode_interleaved(raw, dims.width, dims.height, dims.frames, dims.channels);
         } else {
             rec.bit_tables.reserve(8);
             for (uint32_t b = 0; b < 8; ++b) rec.bit_tables.emplace_back(16);
@@ -117,8 +124,23 @@ public:
             throw std::out_of_range("ClipBox4D out of bounds");
 
         std::vector<uint8_t> clip;
+        if (t->kind == MediaKind::Video2D && video::is_interleaved_stream(t->lossless_video_gop)) {
+            uint32_t w = 0, h = 0, nf = 0, ch = 0;
+            const std::vector<uint8_t> all = video::decode_interleaved(t->lossless_video_gop, w, h, nf, ch);
+            if (w != d.width || h != d.height || nf != d.frames || ch != d.channels)
+                throw std::runtime_error("Video record does not match its dimensions");
+            const size_t sy = size_t(d.width) * d.channels, fb = sy * d.height;
+            for (uint32_t f = box.t0; f < box.t1; ++f)
+                for (uint32_t y = box.y0; y < box.y1; ++y) {
+                    const size_t off = f * fb + y * sy + box.x0 * d.channels, len = size_t(box.x1 - box.x0) * d.channels;
+                    clip.insert(clip.end(), all.begin() + off, all.begin() + off + len);
+                }
+            return igdc::compress(clip, d.channels == 3 ? StreamType::Video4K : StreamType::GenericBinary);
+        }
         if (t->kind == MediaKind::Video2D && !t->lossless_video_gop.empty()) {
             auto frames = decompress_video_gop_lossless(t->lossless_video_gop);
+            if (box.t1 > frames.size())
+                throw std::out_of_range("This older video record keeps only its first 180 frames");
             const size_t sy = size_t(d.width) * d.channels;
             for (uint32_t f = box.t0; f < box.t1; ++f)
                 for (uint32_t y = box.y0; y < box.y1; ++y) {

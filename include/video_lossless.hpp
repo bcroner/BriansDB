@@ -31,6 +31,7 @@
 #include <algorithm>
 #include <array>
 #include <span>
+#include <stdexcept>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -207,17 +208,18 @@ inline std::vector<uint8_t> error_classes(const std::vector<uint8_t>& r) {
     return c;
 }
 
-inline std::vector<uint8_t> encode(const std::vector<std::array<std::vector<uint8_t>, 3>>& frames, uint32_t w, uint32_t h,
-                                   bool use_motion = true) {
-    const auto dims = plane_dims(w, h);
-    std::vector<uint8_t> out = {'I', 'G', 'D', 'V'};
-    put<uint32_t>(out, w);
-    put<uint32_t>(out, h);
-    put<uint32_t>(out, uint32_t(frames.size()));
+// ---------------- core: any set of planes ----------------
+// dims[c]: size of plane c; scale[c]: 1 when the plane has the luma resolution
+// (plane 0 drives the motion search), 2 when it is subsampled by 2.
+using Frame = std::vector<std::vector<uint8_t>>;
+
+inline void encode_planes(std::vector<uint8_t>& out, const std::vector<Frame>& frames,
+                          const std::vector<PlaneDims>& dims, const std::vector<int>& scale, bool use_motion) {
+    const size_t np = dims.size();
     std::vector<PlaneState> st;
     for (auto& d : dims) st.emplace_back(d.w, d.h);
+    const uint32_t w = dims[0].w, h = dims[0].h;
     const uint32_t mvbw = (w + MV_BLOCK - 1) / MV_BLOCK;
-
     for (size_t f = 0; f < frames.size(); ++f) {
         std::vector<int8_t> mv;
         if (f > 0 && use_motion) {
@@ -227,8 +229,9 @@ inline std::vector<uint8_t> encode(const std::vector<std::array<std::vector<uint
             put<uint32_t>(out, uint32_t(a.size()));
             out.insert(out.end(), a.begin(), a.end());
         }
-        for (int c = 0; c < 3; ++c) {
+        for (size_t c = 0; c < np; ++c) {
             const PlaneDims d = dims[c];
+            const uint32_t blk = uint32_t(MV_BLOCK / scale[c]);
             const std::vector<uint8_t>& cur = frames[f][c];
             std::vector<uint8_t> best_r;
             uint8_t mode = 0;
@@ -245,15 +248,13 @@ inline std::vector<uint8_t> encode(const std::vector<std::array<std::vector<uint
                 consider(2, predict_temporal(cur, st[c].prev, d.w, d.h, t0));
                 if (use_motion) {
                     TBlender t1 = st[c].tb;
-                    const auto ref = compensate(st[c].prev, d.w, d.h, mv, mvbw, c ? MV_BLOCK / 2 : MV_BLOCK, c ? 2 : 1);
+                    const auto ref = compensate(st[c].prev, d.w, d.h, mv, mvbw, blk, scale[c]);
                     consider(3, predict_temporal(cur, ref, d.w, d.h, t1));
                 }
             }
-            // advance the blender state exactly as the decoder will
-            {
-                const std::vector<uint8_t> ref = (f > 0 && mode == 3)
-                    ? compensate(st[c].prev, d.w, d.h, mv, mvbw, c ? MV_BLOCK / 2 : MV_BLOCK, c ? 2 : 1)
-                    : (f > 0 ? st[c].prev : cur);
+            {   // advance the blender state exactly as the decoder will
+                const std::vector<uint8_t> ref = (f > 0 && mode == 3) ? compensate(st[c].prev, d.w, d.h, mv, mvbw, blk, scale[c])
+                                                                      : (f > 0 ? st[c].prev : cur);
                 predict_temporal(cur, ref, d.w, d.h, st[c].tb);
                 st[c].tb.next_frame();
             }
@@ -265,42 +266,40 @@ inline std::vector<uint8_t> encode(const std::vector<std::array<std::vector<uint
             st[c].prev_cls = error_classes(best_r);
         }
     }
-    return out;
 }
 
-inline std::vector<std::array<std::vector<uint8_t>, 3>> decode(std::span<const uint8_t> in, uint32_t& w, uint32_t& h,
-                                                               bool use_motion = true) {
-    if (in.size() < 16 || std::memcmp(in.data(), "IGDV", 4) != 0) throw std::runtime_error("not an IGDV stream");
-    size_t cur = 4;
-    w = image::take<uint32_t>(in, cur);
-    h = image::take<uint32_t>(in, cur);
-    const uint32_t nf = image::take<uint32_t>(in, cur);
-    const auto dims = plane_dims(w, h);
+inline std::vector<Frame> decode_planes(std::span<const uint8_t> in, size_t& cur, uint32_t nf,
+                                        const std::vector<PlaneDims>& dims, const std::vector<int>& scale,
+                                        bool use_motion) {
+    const size_t np = dims.size();
     std::vector<PlaneState> st;
     for (auto& d : dims) st.emplace_back(d.w, d.h);
-    const uint32_t mvbw = (w + MV_BLOCK - 1) / MV_BLOCK;
-    std::vector<std::array<std::vector<uint8_t>, 3>> frames(nf);
+    const uint32_t mvbw = (dims[0].w + MV_BLOCK - 1) / MV_BLOCK;
+    std::vector<Frame> frames(nf, Frame(np));
     for (uint32_t f = 0; f < nf; ++f) {
         std::vector<int8_t> mv;
         if (f > 0 && use_motion) {
             const uint32_t len = image::take<uint32_t>(in, cur);
-            if (len > in.size() - cur) throw std::runtime_error("IGDV: truncated motion vectors");
+            if (len > in.size() - cur) throw std::runtime_error("IGDC video: truncated motion vectors");
             const std::vector<uint8_t> m = igdc::decompress(in.subspan(cur, len));
             cur += len;
             mv.assign(m.begin(), m.end());
+            const uint32_t mvbh = (dims[0].h + MV_BLOCK - 1) / MV_BLOCK;
+            if (mv.size() != size_t(mvbw) * mvbh * 2) throw std::runtime_error("IGDC video: bad motion vectors");
         }
-        for (int c = 0; c < 3; ++c) {
+        for (size_t c = 0; c < np; ++c) {
             const PlaneDims d = dims[c];
+            const uint32_t blk = uint32_t(MV_BLOCK / scale[c]);
             const size_t n = size_t(d.w) * d.h;
             const uint8_t mode = image::take<uint8_t>(in, cur);
-            if (mode > 3 || (f == 0 && mode > 1)) throw std::runtime_error("IGDV: bad plane mode");
+            if (mode > 3 || (f == 0 && mode > 1) || (mode == 3 && !use_motion))
+                throw std::runtime_error("IGDC video: bad plane mode");
             const std::vector<uint8_t> r = image::decode_channel(in, cur, n, d.w, f > 0 ? &st[c].prev_cls : nullptr);
             st[c].prev_cls = error_classes(r);
-            std::vector<uint8_t> v;
-            std::vector<uint8_t> ref;
             st[c].tb.ref2 = f > 1 ? &st[c].prev2 : nullptr;
-            if (f > 0) ref = mode == 3 ? compensate(st[c].prev, d.w, d.h, mv, mvbw, c ? MV_BLOCK / 2 : MV_BLOCK, c ? 2 : 1)
-                                       : st[c].prev;
+            std::vector<uint8_t> ref;
+            if (f > 0) ref = mode == 3 ? compensate(st[c].prev, d.w, d.h, mv, mvbw, blk, scale[c]) : st[c].prev;
+            std::vector<uint8_t> v;
             if (mode == 0) v = image::unpredict(r, d.w, d.h);
             else if (mode == 1) v = image::unpredict_blend(r, d.w, d.h);
             else {
@@ -315,6 +314,107 @@ inline std::vector<std::array<std::vector<uint8_t>, 3>> decode(std::span<const u
         }
     }
     return frames;
+}
+
+// ---------------- planar YUV 4:2:0 ("IGDV") ----------------
+inline std::vector<uint8_t> encode(const std::vector<std::array<std::vector<uint8_t>, 3>>& frames, uint32_t w, uint32_t h,
+                                   bool use_motion = true) {
+    const auto d3 = plane_dims(w, h);
+    std::vector<uint8_t> out = {'I', 'G', 'D', 'V'};
+    put<uint32_t>(out, w);
+    put<uint32_t>(out, h);
+    put<uint32_t>(out, uint32_t(frames.size()));
+    std::vector<Frame> fr;
+    fr.reserve(frames.size());
+    for (auto& f : frames) fr.push_back(Frame(f.begin(), f.end()));
+    encode_planes(out, fr, {d3[0], d3[1], d3[2]}, {1, 2, 2}, use_motion);
+    return out;
+}
+
+inline std::vector<std::array<std::vector<uint8_t>, 3>> decode(std::span<const uint8_t> in, uint32_t& w, uint32_t& h,
+                                                               bool use_motion = true) {
+    if (in.size() < 16 || std::memcmp(in.data(), "IGDV", 4) != 0) throw std::runtime_error("not an IGDV stream");
+    size_t cur = 4;
+    w = image::take<uint32_t>(in, cur);
+    h = image::take<uint32_t>(in, cur);
+    const uint32_t nf = image::take<uint32_t>(in, cur);
+    const auto d3 = plane_dims(w, h);
+    auto fr = decode_planes(in, cur, nf, {d3[0], d3[1], d3[2]}, {1, 2, 2}, use_motion);
+    std::vector<std::array<std::vector<uint8_t>, 3>> frames(nf);
+    for (uint32_t f = 0; f < nf; ++f)
+        for (int c = 0; c < 3; ++c) frames[f][c] = std::move(fr[f][c]);
+    return frames;
+}
+
+// ---------------- interleaved frames, any channel count ("IGDP") ----------------
+// The layout the media database stores: width x height x channels bytes per
+// frame, frames back to back. Every channel becomes a full-resolution plane;
+// with 3 or more channels, the first three (R, G, B) are coded as G, R-G, B-G,
+// which is exactly reversible.
+// Stream: "IGDP" | uint32 width | uint32 height | uint32 frames | uint32 channels
+//         | uint8 flags (bit 0: motion compensation) | planes as above
+inline std::vector<uint8_t> encode_interleaved(std::span<const uint8_t> raw, uint32_t w, uint32_t h, uint32_t frames,
+                                               uint32_t channels, bool use_motion = true) {
+    const size_t n = size_t(w) * h, fb = n * channels;
+    if (channels == 0 || channels > 255 || raw.size() != fb * frames) throw std::invalid_argument("IGDP: size mismatch");
+    std::vector<uint8_t> out = {'I', 'G', 'D', 'P'};
+    put<uint32_t>(out, w);
+    put<uint32_t>(out, h);
+    put<uint32_t>(out, frames);
+    put<uint32_t>(out, channels);
+    out.push_back(use_motion ? 1 : 0);
+    std::vector<Frame> fr(frames, Frame(channels, std::vector<uint8_t>(n)));
+    for (uint32_t f = 0; f < frames; ++f) {
+        const uint8_t* p = raw.data() + f * fb;
+        for (size_t i = 0; i < n; ++i)
+            for (uint32_t c = 0; c < channels; ++c) fr[f][c][i] = p[i * channels + c];
+        if (channels >= 3)
+            for (size_t i = 0; i < n; ++i) {
+                const uint8_t r = fr[f][0][i], g = fr[f][1][i], b = fr[f][2][i];
+                fr[f][0][i] = g;
+                fr[f][1][i] = static_cast<uint8_t>(r - g);
+                fr[f][2][i] = static_cast<uint8_t>(b - g);
+            }
+    }
+    encode_planes(out, fr, std::vector<PlaneDims>(channels, PlaneDims{w, h}), std::vector<int>(channels, 1), use_motion);
+    return out;
+}
+
+inline bool is_interleaved_stream(std::span<const uint8_t> in) {
+    return in.size() >= 21 && std::memcmp(in.data(), "IGDP", 4) == 0;
+}
+
+// Returns all frames back to back, interleaved, exactly as given to encode_interleaved.
+inline std::vector<uint8_t> decode_interleaved(std::span<const uint8_t> in, uint32_t& w, uint32_t& h, uint32_t& frames,
+                                               uint32_t& channels) {
+    if (!is_interleaved_stream(in)) throw std::runtime_error("not an IGDP stream");
+    size_t cur = 4;
+    w = image::take<uint32_t>(in, cur);
+    h = image::take<uint32_t>(in, cur);
+    frames = image::take<uint32_t>(in, cur);
+    channels = image::take<uint32_t>(in, cur);
+    const uint8_t flags = image::take<uint8_t>(in, cur);
+    if (channels == 0 || channels > 255 || uint64_t(w) * h * channels * frames > (1ull << 36))
+        throw std::runtime_error("IGDP: bad header");
+    const size_t n = size_t(w) * h, fb = n * channels;
+    auto fr = decode_planes(in, cur, frames, std::vector<PlaneDims>(channels, PlaneDims{w, h}),
+                            std::vector<int>(channels, 1), (flags & 1) != 0);
+    std::vector<uint8_t> raw(fb * frames);
+    for (uint32_t f = 0; f < frames; ++f) {
+        uint8_t* p = raw.data() + f * fb;
+        for (size_t i = 0; i < n; ++i) {
+            if (channels >= 3) {
+                const uint8_t g = fr[f][0][i];
+                p[i * channels + 0] = static_cast<uint8_t>(fr[f][1][i] + g);
+                p[i * channels + 1] = g;
+                p[i * channels + 2] = static_cast<uint8_t>(fr[f][2][i] + g);
+                for (uint32_t c = 3; c < channels; ++c) p[i * channels + c] = fr[f][c][i];
+            } else {
+                for (uint32_t c = 0; c < channels; ++c) p[i * channels + c] = fr[f][c][i];
+            }
+        }
+    }
+    return raw;
 }
 
 }  // namespace igdc::video
