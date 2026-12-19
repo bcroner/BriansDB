@@ -20,6 +20,7 @@
 
 #include "rzn.hpp"
 #include "rzn_gd.hpp"
+#include "lstm.hpp"
 
 #ifndef LIMHI
 #define LIMHI 500
@@ -35,6 +36,24 @@
 #endif
 #ifndef RZN
 #define RZN 0
+#endif
+#ifndef LSTM
+#define LSTM 1
+#endif
+#ifndef LSTM_SEL
+#define LSTM_SEL 0
+#endif
+#ifndef LSTM_N
+#define LSTM_N 96
+#endif
+#ifndef LSTM_L
+#define LSTM_L 2
+#endif
+#ifndef LSTM_T
+#define LSTM_T 20
+#endif
+#ifndef LSTM_LR
+#define LSTM_LR 0.004f
 #endif
 #ifndef RZNGD
 #define RZNGD 0
@@ -198,7 +217,7 @@ struct Predictor {
     int c0 = 1, bitpos = 0;
     Mixer mx, mx2, mx3, mfinal;
 #if RZNGD
-    static constexpr int GD_IN = (2 + CONF) * NT + 2 + 3 * RZN + 3 + 8;
+    static constexpr int GD_IN = (2 + CONF) * NT + 2 + 3 * RZN + 2 * LSTM + 3 + 8;
 #if RZNGD_LOCAL
     rzngd::LocalNet gd{GD_IN, RZNGD_H, 777, RZNGD_LRI, RZNGD_LRO};
 #else
@@ -216,12 +235,16 @@ struct Predictor {
     uint32_t ridx = 0;
     int net_z_last = 0;
 #endif
+#if LSTM
+    lstm::Model lm{LSTM_N, LSTM_L, LSTM_T, LSTM_LR};
+    int lst = 0;
+#endif
     APM a1, a2, a3;
     int pr = 2048, pmix = 2048;
     static constexpr int MINLEN = 7;
 
     static int sq(int d) { return squash(d); }
-    Predictor() : run(64 * 2, 1u << 31), mtab(1u << 22), mx((2 + CONF) * NT + 2 + 3 * RZN, 256 * 3), mx2((2 + CONF) * NT + 2 + 3 * RZN, 256 * 256), mx3((2 + CONF) * NT + 2 + 3 * RZN, 256 * 64), mfinal(4 + RZNGD, 256), a1(256), a2(65536), a3(1 << 16) {
+    Predictor() : run(64 * 2, 1u << 31), mtab(1u << 22), mx((2 + CONF) * NT + 2 + 3 * RZN + 2 * LSTM, 256 * 3 * (LSTM_SEL ? 8 : 1)), mx2((2 + CONF) * NT + 2 + 3 * RZN + 2 * LSTM, 256 * 256), mx3((2 + CONF) * NT + 2 + 3 * RZN + 2 * LSTM, 256 * 64), mfinal(4 + RZNGD + LSTM, 256), a1(256), a2(65536), a3(1 << 16) {
         for (auto& t : tbl) t.assign(1u << TBITS, 1u << 31);
         for (auto& t : fast) t.assign(1u << TBITS, 32768);
         hist.reserve(1 << 20);
@@ -289,6 +312,13 @@ struct Predictor {
             for (Mixer* m : {&mx, &mx2, &mx3}) { m->add(zs); m->add(rs); m->add(rf); }
         }
 #endif
+#if LSTM
+        {
+            lst = stretch(lm.p_bit(c0, bitpos));
+            const int conf = int(lst * std::min(1.0f, 2.0f * lm.top()));
+            for (Mixer* m : {&mx, &mx2, &mx3}) { m->add(lst); m->add(conf); }
+        }
+#endif
         mx.add(mconf);
         mx.add(256);
         mx2.add(mconf);
@@ -296,7 +326,12 @@ struct Predictor {
         mx3.add(mconf);
         mx3.add(256);
         const int mlb = mlen == 0 ? 0 : mlen < 16 ? 1 : 2;
+#if LSTM && LSTM_SEL
+        const int lb = std::min(7, std::abs(lst) >> 8) ;
+        const int q1 = mx.mix(c0 + 256 * (mlb + 3 * lb));
+#else
         const int q1 = mx.mix(c0 + 256 * mlb);
+#endif
         const int q2 = mx2.mix(c0 | int(c4 & 0xFF) << 8);
         const int q3 = mx3.mix(c0 | mstate() << 8);
         mfinal.add(stretch(q1));
@@ -315,6 +350,9 @@ struct Predictor {
             gd_p = squash(zr);
             mfinal.add(zr);
         }
+#endif
+#if LSTM
+        mfinal.add(lst);
 #endif
         mfinal.add(256);
         pmix = mfinal.mix(c0);
@@ -378,6 +416,9 @@ struct Predictor {
         if (bitpos == 8) {
             const uint8_t c = uint8_t(c0 & 255);
             hist.push_back(c);
+#if LSTM
+            lm.update(c);
+#endif
             c4 = (c4 << 8) | c;
             c0 = 1;
             bitpos = 0;

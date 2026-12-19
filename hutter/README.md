@@ -69,6 +69,28 @@ capture what it finds. Its reward rule strengthens every firing neuron when
 the prediction is right, including neurons that pushed the wrong way, so it
 cannot single out the useful ones.
 
+### Online LSTM (`lstm.hpp`, on by default; `-DLSTM=0` to turn off)
+
+A byte-level LSTM (2 layers of 96 cells; every layer sees the previous byte)
+predicts a distribution over the next byte. It is turned into a probability
+for each bit by summing the bytes that match the bits seen so far. It is
+trained while compressing: every 20 bytes it backpropagates through the last 20
+steps and takes one Adam step (rate 0.004). Its prediction goes to the three
+mixers (alone and scaled by its confidence) and to the final mixer.
+
+| variant | size |
+|---|---|
+| 1 MB, without | 230,246 |
+| 1 MB, LSTM 2x96, rate 0.006 | 227,180 |
+| 10 MB slice, LSTM 2x96, rate 0.006 | 2,028,106 (round trip exact) |
+| 10 MB slice, + mixer weights selected by LSTM confidence | 2,033,553 (worse; off) |
+| 10 MB slice, LSTM 2x96, rate 0.004 (default) | **2,026,991**, 1.5% smaller than 2,057,820 |
+
+LSTM on its own over 1 MB, in bits per byte: 1x128 cells 2.536, 1x200 cells
+2.426, 2x96 cells 2.381. Speed: about 1,000 s per 10 MB with two runs sharing
+the machine (88 s without the LSTM). Updating only the embedding rows that
+were used, and vectorizing Adam, made it 6 times faster.
+
 ### RZN trained by gradient descent (`rzn_gd.hpp`, `-DRZNGD=1`)
 
 The RZN network is used as a second-layer mixer. Its inputs are every
