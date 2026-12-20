@@ -30,17 +30,20 @@ static std::vector<uint8_t> pnm(bool rgb, unsigned w, unsigned h, std::mt19937& 
 int main() {
     std::mt19937 rng(7);
     unsigned tests = 0, failures = 0;
+    // every image mode: IGDC bit planes, maximum compression, live
     auto check = [&](const std::vector<uint8_t>& in, const char* what) {
-        ++tests;
-        std::vector<uint8_t> out;
-        try {
-            out = igdc::decompress(igdc::compress(in, igdc::StreamType::Image));
-        } catch (const std::exception& e) {
-            printf("FAIL %s: %s\n", what, e.what());
-            ++failures;
-            return;
+        for (auto t : {igdc::StreamType::Image, igdc::StreamType::ImageMax, igdc::StreamType::ImageLive}) {
+            ++tests;
+            std::vector<uint8_t> out;
+            try {
+                out = igdc::decompress(igdc::compress(in, t));
+            } catch (const std::exception& e) {
+                printf("FAIL %s (type %d): %s\n", what, int(t), e.what());
+                ++failures;
+                continue;
+            }
+            if (out != in) { printf("FAIL %s (type %d): mismatch\n", what, int(t)); ++failures; }
         }
-        if (out != in) { printf("FAIL %s: mismatch\n", what); ++failures; }
     };
     const unsigned sizes[][2] = {{1, 1}, {1, 7}, {7, 1}, {2, 2}, {3, 5}, {17, 9}, {64, 64}, {100, 37}, {257, 129}};
     for (auto& s : sizes)

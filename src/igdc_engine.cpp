@@ -5,6 +5,7 @@
 #include "swap_codec.hpp"
 #include "image_codec.hpp"
 #include "text_cm.hpp"
+#include "live_codec.hpp"
 #include "fixup_coder.hpp"
 
 #include <algorithm>
@@ -147,6 +148,8 @@ std::vector<uint8_t> decompress(std::span<const uint8_t> archive) {
 
 std::vector<uint8_t> compress(std::span<const uint8_t> input, StreamType type, const CodingHint& hint) {
     if (type == StreamType::Image) return image::compress(input);
+    if (type == StreamType::ImageMax) return image::compress(input, true);
+    if (type == StreamType::ImageLive) return live::compress_image(input);
     if (type == StreamType::TextCM) return text_cm::compress(input);
     ArchiveHeader header{};
     header.type = type;
@@ -323,6 +326,7 @@ std::vector<uint8_t> decompress(std::span<const uint8_t> archive, const CodingHi
     }
     if (header.type == StreamType::Image) return image::decompress(archive);
     if (header.type == StreamType::TextCM) return text_cm::decompress(archive);
+    if (header.type == StreamType::ImageLive) return live::decompress_image(archive);
     const uint8_t flags = get<uint8_t>(archive, cursor);
 
     if (flags & kFlagStored) {

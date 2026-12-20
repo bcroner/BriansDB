@@ -16,7 +16,10 @@
 //
 // Archive: ArchiveHeader(type Image) | flags (0 = MED prediction, 1 = stored,
 //          2 = blended prediction, 3 = chosen per channel: a predictor byte,
-//          0 MED or 1 blended, precedes each channel's planes)
+//          0 MED or 1 blended, precedes each channel's planes; 4 = RGB with a
+//          configuration byte per channel; 5 and 6 = as 4 and 3, with each
+//          channel's residuals coded by the context model of residual_cm.hpp
+//          (maximum-compression mode) instead of 8 IGDC bit planes)
 //          | uint32 header_len | PNM header bytes | uint32 width | uint32 height
 //          | uint8 channels | per channel, per plane (MSB first): uint32 len + IGDC archive
 #include "igdc.hpp"
@@ -29,6 +32,8 @@
 #include <span>
 #include <stdexcept>
 #include <vector>
+
+#include "residual_cm.hpp"
 
 namespace igdc::image {
 
@@ -320,7 +325,7 @@ inline std::vector<uint8_t> encode_channel(const std::vector<uint8_t>& r, uint32
     return out;
 }
 
-inline std::vector<uint8_t> compress(std::span<const uint8_t> input) {
+inline std::vector<uint8_t> compress(std::span<const uint8_t> input, bool cm = false) {
     ArchiveHeader hdr{};
     hdr.type = StreamType::Image;
     hdr.original_size = input.size();
@@ -337,7 +342,7 @@ inline std::vector<uint8_t> compress(std::span<const uint8_t> input) {
     const size_t n = size_t(w) * h;
     const uint8_t* px = input.data() + info.header_len;
 
-    out.push_back(info.channels == 3 ? 4 : 3);  // 4: cross-channel configs; 3: predictor per channel
+    out.push_back(info.channels == 3 ? (cm ? 5 : 4) : (cm ? 6 : 3));  // 4/5: cross-channel configs; 3/6: predictor per channel
     put<uint32_t>(out, static_cast<uint32_t>(info.header_len));
     out.insert(out.end(), input.begin(), input.begin() + static_cast<std::ptrdiff_t>(info.header_len));
     put<uint32_t>(out, w);
@@ -349,7 +354,8 @@ inline std::vector<uint8_t> compress(std::span<const uint8_t> input) {
         std::vector<uint8_t> best;
         uint8_t best_pred = 0;
         for (uint8_t pred = 0; pred < 2; ++pred) {
-            const std::vector<uint8_t> enc = encode_channel(pred ? predict_blend(ch, w, h) : predict(ch, w, h), w);
+            const std::vector<uint8_t> r = pred ? predict_blend(ch, w, h) : predict(ch, w, h);
+            const std::vector<uint8_t> enc = cm ? rcm::PlaneCoder(n).encode(r, w, h, rcm::Side{}) : encode_channel(r, w);
             if (pred == 0 || enc.size() < best.size()) { best = enc; best_pred = pred; }
         }
         out.push_back(best_pred);
@@ -363,6 +369,7 @@ inline std::vector<uint8_t> compress(std::span<const uint8_t> input) {
             orig[2][i] = px[3 * i + 2];
         }
         std::vector<int16_t> errs[3];
+        std::vector<uint8_t> r0;   // channel 0's mapped residuals: context for the others (cm)
         for (int c = 0; c < 3; ++c) {
             std::vector<uint8_t> diff(n);
             for (size_t i = 0; i < n; ++i) diff[i] = static_cast<uint8_t>(orig[c][i] - orig[0][i]);
@@ -387,13 +394,17 @@ inline std::vector<uint8_t> compress(std::span<const uint8_t> input) {
             std::vector<uint8_t> best;
             ChannelConfig best_cfg;
             std::vector<int16_t> best_err;
+            std::vector<uint8_t> best_r;
             for (size_t j = 0; j < cands.size() && j < 3; ++j) {
                 const ChannelConfig& cf = cands[j].cfg;
                 const std::vector<uint8_t> r = predict_cfg(cf.cross || c == 0 ? orig[c] : diff, w, h, cf, refs, e);
-                const std::vector<uint8_t> enc = encode_channel(r, w);
-                if (best.empty() || enc.size() < best.size()) { best = enc; best_cfg = cf; best_err = e; }
+                rcm::Side sd;
+                if (c > 0) { sd.ref = &r0; sd.ref_w = w; sd.ref_h = h; }
+                const std::vector<uint8_t> enc = cm ? rcm::PlaneCoder(n).encode(r, w, h, sd) : encode_channel(r, w);
+                if (best.empty() || enc.size() < best.size()) { best = enc; best_cfg = cf; best_err = e; best_r = r; }
             }
             errs[c] = best_err;
+            if (c == 0) r0 = best_r;
             out.push_back(best_cfg.byte());
             out.insert(out.end(), best.begin(), best.end());
         }
@@ -434,7 +445,8 @@ inline std::vector<uint8_t> decompress(std::span<const uint8_t> archive) {
         if (archive.size() - cur != hdr.original_size) throw std::runtime_error("Invalid IGDC image archive: stored size");
         return std::vector<uint8_t>(archive.begin() + static_cast<std::ptrdiff_t>(cur), archive.end());
     }
-    if (flags != 0 && flags != 2 && flags != 3 && flags != 4) throw std::runtime_error("Invalid IGDC image archive: flags");
+    if (flags != 0 && (flags < 2 || flags > 6)) throw std::runtime_error("Invalid IGDC image archive: flags");
+    const bool cm = flags == 5 || flags == 6;
     const uint32_t hl = take<uint32_t>(archive, cur);
     if (hl > archive.size() - cur) throw std::runtime_error("Invalid IGDC image archive: header");
     std::vector<uint8_t> out(archive.begin() + static_cast<std::ptrdiff_t>(cur),
@@ -446,14 +458,18 @@ inline std::vector<uint8_t> decompress(std::span<const uint8_t> archive) {
     const size_t n = size_t(w) * h;
     if (hl + n * chans != hdr.original_size) throw std::runtime_error("Invalid IGDC image archive: size");
 
-    if (flags == 4) {
+    if (flags == 4 || flags == 5) {
         if (chans != 3) throw std::runtime_error("Invalid IGDC image archive: cross-channel needs RGB");
         std::vector<uint8_t> v[3];
         std::vector<int16_t> errs[3];
+        std::vector<uint8_t> r0;
         for (int c = 0; c < 3; ++c) {
             const ChannelConfig cf = ChannelConfig::from(take<uint8_t>(archive, cur));
             if (c == 0 && cf.cross) throw std::runtime_error("Invalid IGDC image archive: config");
-            const std::vector<uint8_t> r = decode_channel(archive, cur, n, w);
+            rcm::Side sd;
+            if (c > 0) { sd.ref = &r0; sd.ref_w = w; sd.ref_h = h; }
+            const std::vector<uint8_t> r = cm ? rcm::PlaneCoder(n).decode(archive, cur, w, h, sd) : decode_channel(archive, cur, n, w);
+            if (c == 0) r0 = r;
             const std::vector<int16_t>* refs[2] = {&errs[0], &errs[1]};
             v[c] = unpredict_cfg(r, w, h, cf, refs, errs[c]);
             if (c > 0 && !cf.cross)
@@ -472,13 +488,14 @@ inline std::vector<uint8_t> decompress(std::span<const uint8_t> archive) {
     std::vector<std::vector<uint8_t>> chs(chans);
     for (uint8_t c = 0; c < chans; ++c) {
         uint8_t pred = flags == 2 ? 1 : 0;
-        if (flags == 3) {
+        if (flags == 3 || flags == 6) {
             pred = take<uint8_t>(archive, cur);
             if (pred > 1) throw std::runtime_error("Invalid IGDC image archive: predictor");
         }
         std::vector<uint8_t> r(n, 0);
         std::vector<uint8_t> side(n);
-        for (int bit = 7; bit >= 0; --bit) {
+        if (cm) r = rcm::PlaneCoder(n).decode(archive, cur, w, h, rcm::Side{});
+        for (int bit = 7; bit >= 0 && !cm; --bit) {
             const uint32_t len = take<uint32_t>(archive, cur);
             if (len > archive.size() - cur) throw std::runtime_error("Invalid IGDC image archive: plane");
             for (size_t i = 0; i < n; ++i) side[i] = static_cast<uint8_t>(std::min(3, r[i] >> (bit + 1)));

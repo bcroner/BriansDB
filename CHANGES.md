@@ -1,5 +1,22 @@
 # BriansDB / IGDC fixes (archive format version 2)
 
+## Maximum-compression and live modes for images, video and 3D/4D
+
+* `include/cm_core.hpp`: the context-mixing core shared by the text and pixel
+  coders (`text_cm.hpp` now uses it; its archives are byte-identical).
+* `include/residual_cm.hpp`: context-model coder for prediction errors.
+  Images: `--image-max` (archive flags 5 and 6). Video: `encode(..., cm)`
+  writes "IGDX" (planar) or sets IGDP flag bit 1. Old archives still decode.
+* `include/volume_codec.hpp` ("IGDS"): lossless 3D/4D volumes, maximum mode,
+  with Lorenzo predictors over x, y, z and time.
+* `include/live_kernel.h`, `include/live_codec.hpp`: live mode for images
+  (`--image-live`, stream type 8), video ("IGDL") and volumes ("IGDK").
+  Integer-only C kernel, independent stripes coded in parallel.
+* `tests/riscv/`: the live kernel bare-metal on the BriansRISCV cluster,
+  with cycle and instruction counts.
+* Tests: image, video and volume tests cover every mode (282, 120 and 1,296
+  cases); the round-trip test covers the new text and stream types.
+
 ## Text modes with large blocks and a context-model coder
 
 * `--text` (stream type 5): the text front end now takes its BWT block size as a

@@ -39,6 +39,63 @@ BriansDB is a header-rich C++20 compression engine and multimodal database built
 
 ---
 
+
+## Maximum-compression and live modes (images, video, 3D/4D)
+
+Two modes for every kind of media, lossless in both:
+
+* **Maximum compression** (archival): the existing predictors (MED, blended,
+  cross-channel, spatio-temporal, motion-compensated; Lorenzo over x, y, z
+  and time for volumes) feed a context-model coder (`residual_cm.hpp`, on the
+  shared `cm_core.hpp`) instead of the 8 IGDC bit planes. Contexts: the
+  neighbours' errors and activity, the previous frame's errors, the errors one
+  slice down (volumes), and G / luma errors for the colour planes. A video
+  plane keeps learning from frame to frame.
+  Image `--image-max`; video `video::encode(..., cm = true)` ("IGDX" streams,
+  IGDP flag bit 1); volumes `volume_codec.hpp` ("IGDS").
+* **Live** (`live_kernel.h`, `live_codec.hpp`): planes cut into independent
+  16-row stripes coded in parallel; MED or temporal prediction per 16x16
+  block; adaptive Golomb-Rice codes with 16 contexts and a run mode for still
+  areas. Integer adds, shifts and compares only (no multiply, divide or
+  floating point), in plain C so the same kernel runs bare-metal on
+  BriansRISCV. Image `--image-live`; video "IGDL"; volumes "IGDK" (each slice
+  predicted from the slice below).
+
+| test data | current IGDC | maximum | live | references |
+|---|---|---|---|---|
+| 4K frame, RGB (24.9 MB) | 1,408,200 | **1,253,676** | 1,788,183 | JPEG XL 1,386,802; PNG 3,957,764 |
+| HD frame, RGB (6.2 MB) | 1,376,837 | **1,257,838** | 1,638,785 | JPEG XL 1,240,382; PNG 3,127,254 |
+| 8 frames 4K60, YUV 4:2:0 (99.5 MB) | 5,207,656 (5.23%) | **4,698,443 (4.72%)** | 6,907,633 (6.94%) | x264 lossless 4,584,167; FFV1 8,099,927 |
+| 4D RGBA 480x272x8 x 4 (16.7 MB) | 14,737,325 (generic) | **1,394,240 (8.3%)** | 1,848,479 (11.1%) | xz -9 2,205,056 |
+| 3D field 128x128x64 x 4, noisy (4.2 MB) | 3,788,481 (generic) | **1,795,148 (42.8%)** | 2,127,464 (50.7%) | xz -9 2,293,148 |
+
+Speed on this development machine (x86-64, one core): 8 frames 4K, maximum
+59 s to encode and 35 s to decode; live 1.06 s and 0.66 s (12 fps decode on
+one core, 18 fps on two).
+
+### Live mode on BriansRISCV (RTL simulation, `tests/riscv/`)
+
+The kernel runs bare-metal on the 4-core BriansRISCV cluster (rv64im), every
+retired instruction checked against the reference ISS, one stripe per core:
+
+| phase, per sample per core | cycles | instructions | IPC |
+|---|---|---|---|
+| decode, temporal frame | 25.9 | 43.9 | 1.69 |
+| decode, first frame | 32.0 | 58.5 | 1.82 |
+| encode, temporal frame | 72.1 | 100.2 | 1.39 |
+| encode, first frame | 35.9 | 65.2 | 1.81 |
+
+At the 500 MHz of the ASIC configuration (2 ns clock period; not yet
+synthesized), 4 cores decode 77 million samples a second: 6.2 fps for 4K
+4:2:0 and 25 fps for 1080p; encoding reaches 2.2 fps at 4K. 4K at 59.94 fps
+needs 746 million samples a second, 9.6 times more. The RAM in the simulation
+answers without the latency of a real memory, and the test fits in the L1
+caches, so real frames will be slower. Closing the gap needs custom
+instructions for the per-sample steps (prediction and context, Golomb-Rice
+decode), more cores or a higher clock, or a hardware pipeline. The BriansArch
+fabric, as built, loads each 256-gate program with 512 bus beats (16 KB) and
+4,096 data bits, so it cannot carry pixel data at video rates.
+
 ## Repository Structure
 
 ```text

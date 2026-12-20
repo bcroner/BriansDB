@@ -13,6 +13,7 @@
 
 #include "igdc.hpp"
 #include "enwik_transform.hpp"
+#include "cm_core.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -27,114 +28,19 @@ namespace igdc::text_cm {
 
 namespace detail {
 
-inline const int* stretch_table() {
-    static int t[4096];
-    static bool init = false;
-    if (!init) {
-        auto sq = [](int d) { d = std::clamp(d, -2047, 2047); return int(4096.0 / (1.0 + std::exp(-d / 256.0))); };
-        int pi = 0;
-        for (int x = -2047; x <= 2047; ++x) {
-            const int v = sq(x);
-            for (int j = pi; j <= v && j < 4096; ++j) t[j] = x;
-            pi = v + 1;
-        }
-        for (int j = pi; j < 4096; ++j) t[j] = 2047;
-        init = true;
-    }
-    return t;
-}
-inline int squash(int d) { d = std::clamp(d, -2047, 2047); return int(4096.0 / (1.0 + std::exp(-d / 256.0))); }
-inline uint32_t hmix(uint32_t a, uint32_t b) {
-    uint32_t h = a * 0x9E3779B1u ^ (b + 0x7F4A7C15u) * 0x85EBCA77u;
-    h ^= h >> 15; h *= 0xC2B2AE3Du; return h ^ (h >> 13);
-}
-
-struct Model {
-    static constexpr int NC = 7, NS = 1024;
-    int TB;   // bits per context table, scaled with the input (10..22)
-    std::vector<uint16_t> pr;
-    std::vector<uint8_t> cnt;
-    std::vector<int> w = std::vector<int>(size_t(NS) * (NC + 1), 65536 / 3);
-    std::vector<uint16_t> apm;
-    const int* str = stretch_table();
-    uint32_t idx[NC];
-    int st[NC + 1], ns = 0, pm = 2048, ai = 0, awt = 0;
-    int sq_cache[4096];
-    explicit Model(int tb) : TB(tb), pr(size_t(NC) << tb, 32768), cnt(size_t(NC) << tb, 0) {
-        apm.resize(size_t(1024) * 33);
-        for (int c = 0; c < 1024; ++c) for (int j = 0; j < 33; ++j) apm[size_t(c) * 33 + size_t(j)] = uint16_t(squash((j - 16) * 128) * 16);
-        for (int d = 0; d < 4096; ++d) sq_cache[d] = squash(d - 2048);
-    }
-    int p(const uint32_t* h, int set, int actx) {
-        ns = set % NS;
-        long long dot = 0;
-        const int* ww = &w[size_t(ns) * (NC + 1)];
-        for (int i = 0; i < NC; ++i) {
-            idx[i] = (uint32_t(i) << TB) | (h[i] >> (32 - TB));
-            st[i] = str[pr[idx[i]] >> 4];
-            dot += (long long)st[i] * ww[i];
-        }
-        st[NC] = 256;
-        dot += 256LL * ww[NC];
-        pm = std::clamp(sq_cache[std::clamp(int(dot >> 16), -2047, 2047) + 2048], 1, 4095);
-        const int s = str[pm] + 2048;
-        awt = s & 127;
-        ai = (actx & 1023) * 33 + (s >> 7);
-        const int pa = (apm[size_t(ai)] * (128 - awt) + apm[size_t(ai) + 1] * awt) >> 11;
-        return std::clamp((pm + 3 * pa) >> 2, 1, 4095);
-    }
-    void update(int bit) {
-        const int err = ((bit << 12) - pm) * 6;
-        int* ww = &w[size_t(ns) * (NC + 1)];
-        for (int i = 0; i <= NC; ++i) ww[i] += (st[i] * err + 0x8000) >> 16;
-        const int target = bit ? 65535 : 0;
-        for (int i = 0; i < NC; ++i) {
-            uint8_t& n = cnt[idx[i]];
-            uint16_t& q = pr[idx[i]];
-            q = uint16_t(int(q) + (target - int(q)) / (int(n) + 2));
-            if (n < 60) ++n;
-        }
-        uint16_t& a0 = apm[size_t(ai)];
-        uint16_t& a1 = apm[size_t(ai) + 1];
-        a0 = uint16_t(int(a0) + ((target - int(a0)) * (128 - awt) >> 13));
-        a1 = uint16_t(int(a1) + ((target - int(a1)) * awt >> 13));
-    }
-};
-
-// mode 1: encode, 2: decode
-struct Coder {
-    int mode = 1;
-    uint32_t x1 = 0, x2 = 0xFFFFFFFFu, x = 0;
-    std::vector<uint8_t> out;
-    std::span<const uint8_t> in;
-    size_t ip = 0;
-    uint32_t next() { return ip < in.size() ? in[ip++] : 0; }
-    void start_decode(std::span<const uint8_t> b) { in = b; ip = 0; mode = 2; for (int i = 0; i < 4; ++i) x = (x << 8) | next(); }
-    int code(int bit, int p) {
-        const uint32_t xmid = x1 + uint32_t((uint64_t(x2 - x1) * uint32_t(p)) >> 12);
-        if (mode == 2) bit = x <= xmid;
-        if (bit) x2 = xmid; else x1 = xmid + 1;
-        while (((x1 ^ x2) & 0xFF000000u) == 0) {
-            if (mode == 1) out.push_back(uint8_t(x2 >> 24));
-            x1 <<= 8; x2 = (x2 << 8) | 255;
-            if (mode == 2) x = (x << 8) | next();
-        }
-        return bit;
-    }
-    void flush() { for (int i = 0; i < 4; ++i) { out.push_back(uint8_t(x1 >> 24)); x1 <<= 8; } }
-};
+using cm::hmix;
+using Model = cm::Model<7>;
+using Coder = cm::Coder;
 
 inline int bucket(uint32_t r) { return r < 4 ? int(r) : r < 8 ? 4 : r < 16 ? 5 : r < 32 ? 6 : 7; }
 inline int zbucket(uint32_t z) { return z < 4 ? int(z) : z < 8 ? 4 : z < 16 ? 5 : z < 64 ? 6 : 7; }
 
 // Codes n ranks (encode: d holds them; decode: fills d).
 inline void code_ranks(std::vector<uint8_t>& d, size_t n, Coder& C) {
-    int tb = 10;
-    while (tb < 22 && (size_t(1) << tb) < n * 2) ++tb;
-    auto M = std::make_unique<Model>(tb);
+    auto M = std::make_unique<Model>(cm::table_bits_for(n));
     uint32_t p1 = 0, p2 = 0, p3 = 0, zr = 0, lnz = 0;
     if (C.mode == 2) d.assign(n, 0);
-    uint32_t h[Model::NC];
+    uint32_t h[7];
     for (size_t i = 0; i < n; ++i) {
         const uint32_t r = d[i];
         const uint32_t base = uint32_t(zbucket(zr)) << 8 | uint32_t(bucket(p1)) << 4 | uint32_t(bucket(p2));

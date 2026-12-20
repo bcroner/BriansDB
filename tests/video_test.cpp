@@ -1,6 +1,7 @@
 // Round trip for IGDC lossless video: synthetic YUV 4:2:0 clips of several
 // sizes (odd ones included) with motion, noise, static and flat content.
 #include "video_lossless.hpp"
+#include "live_codec.hpp"
 
 #include <cstdio>
 #include <random>
@@ -30,16 +31,25 @@ int main() {
                             p[size_t(y) * dims[c].w + x] = v;
                         }
                 }
-            for (int motion = 0; motion < 2; ++motion) {
+            // modes: IGDC bit planes and maximum compression, each with and without motion; live
+            for (int m = 0; m < 5; ++m) {
                 ++tests;
+                const bool motion = m & 1, cm = m >= 2 && m < 4;
                 try {
                     uint32_t dw, dh;
-                    const auto enc = igdc::video::encode(frames, w, h, motion);
-                    const auto dec = igdc::video::decode(enc, dw, dh, motion);
-                    if (dw != w || dh != h || dec != frames) { ++failures; std::printf("FAIL %ux%u kind %d\n", w, h, kind); }
+                    bool same;
+                    if (m == 4) {
+                        std::vector<igdc::live::Yuv> lf(frames.begin(), frames.end());
+                        const auto dec = igdc::live::decode_video(igdc::live::encode_video(lf, w, h), dw, dh);
+                        same = dec == lf;
+                    } else {
+                        const auto enc = igdc::video::encode(frames, w, h, motion, cm);
+                        same = igdc::video::decode(enc, dw, dh, motion) == frames;
+                    }
+                    if (dw != w || dh != h || !same) { ++failures; std::printf("FAIL %ux%u kind %d mode %d\n", w, h, kind, m); }
                 } catch (const std::exception& e) {
                     ++failures;
-                    std::printf("FAIL %ux%u kind %d: %s\n", w, h, kind, e.what());
+                    std::printf("FAIL %ux%u kind %d mode %d: %s\n", w, h, kind, m, e.what());
                 }
             }
         }

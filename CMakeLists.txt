@@ -12,6 +12,8 @@ else()
 endif()
 
 include_directories(include)
+find_package(Threads REQUIRED)   # live mode codes stripes on several threads
+link_libraries(Threads::Threads)
 
 add_executable(igdc
     src/main.cpp
@@ -20,7 +22,7 @@ add_executable(igdc
 
 # Tests: lossless round-trips, media database persistence, search consistency.
 enable_testing()
-foreach(test_name roundtrip_test media_db_test search_order_test image_test video_test)
+foreach(test_name roundtrip_test media_db_test search_order_test image_test video_test volume_test)
     add_executable(${test_name} tests/${test_name}.cpp src/igdc_engine.cpp)
     add_test(NAME ${test_name} COMMAND ${test_name})
 endforeach()
