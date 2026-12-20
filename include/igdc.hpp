@@ -12,7 +12,9 @@ enum class StreamType : uint8_t {
     Database      = 1,
     Video4K       = 2,
     TextEnwik     = 3,
-    Image         = 4   // 8-bit PGM/PPM, see image_codec.hpp
+    Image         = 4,  // 8-bit PGM/PPM, see image_codec.hpp
+    Text          = 5,  // text front end with a stored sort block size (default 16 MiB)
+    TextCM        = 6   // same front end, ranks coded by a context model (text_cm.hpp)
 };
 
 #pragma pack(push, 1)

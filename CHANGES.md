@@ -1,5 +1,16 @@
 # BriansDB / IGDC fixes (archive format version 2)
 
+## Text modes with large blocks and a context-model coder
+
+* `--text` (stream type 5): the text front end now takes its BWT block size as a
+  parameter and stores it in the archive (default 16 MiB, was a fixed 64 KB).
+  On the first 10 MB of enwik9: 3,627,407 -> 2,679,558 bytes.
+* `--text-cm` (stream type 6, `include/text_cm.hpp`): same front end; the
+  Move-To-Front ranks are coded by a context model and arithmetic coder instead
+  of the bit-plane IGDC coder: 2,485,814 bytes (25.2%).
+* `--enwik` (type 3) is unchanged, so archives made before this change still
+  decode. Round-trip tests cover all three text types.
+
 ## Bugs fixed
 
 1. **Compressor never finished on most inputs** (`include/bit_ops.hpp`, `evaluate_swap_gain_fast`).

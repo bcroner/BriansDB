@@ -30,6 +30,8 @@ igdc::StreamType parse_stream_type(std::string_view flag) {
     if (flag == "--video4k") return igdc::StreamType::Video4K;
     if (flag == "--enwik") return igdc::StreamType::TextEnwik;
     if (flag == "--image") return igdc::StreamType::Image;
+    if (flag == "--text") return igdc::StreamType::Text;
+    if (flag == "--text-cm") return igdc::StreamType::TextCM;
     return igdc::StreamType::GenericBinary;
 }
 
@@ -39,6 +41,8 @@ const char* stream_type_name(igdc::StreamType type) {
         case igdc::StreamType::Video4K:  return "Video4K (YCoCg-R+Spatial)";
         case igdc::StreamType::TextEnwik:return "Text (Enwik)";
         case igdc::StreamType::Image:    return "Image (MED predict + bit planes)";
+        case igdc::StreamType::Text:     return "Text (16 MiB BWT blocks + IGDC)";
+        case igdc::StreamType::TextCM:   return "Text (16 MiB BWT blocks + context-model ranks)";
         default:                         return "GenericBinary";
     }
 }
@@ -109,9 +113,9 @@ int main(int argc, char* argv[]) {
     if (argc < 3) {
         std::cout << "IGDC - I'm Going To Disneyland Compression (BriansDB)\n"
                   << "Usage:\n"
-                  << "  igdc c <input_file> <output.igdc> [--db|--video4k|--enwik|--image]\n"
+                  << "  igdc c <input_file> <output.igdc> [--db|--video4k|--enwik|--text|--text-cm|--image]\n"
                   << "  igdc d <input.igdc> <output_file>\n"
-                  << "  igdc b <input_file> [--db|--video4k|--enwik|--image]\n"
+                  << "  igdc b <input_file> [--db|--video4k|--enwik|--text|--text-cm|--image]\n"
                   << "  igdc demo-media\n";
         return 1;
     }

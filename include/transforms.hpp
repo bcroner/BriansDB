@@ -129,6 +129,8 @@ inline std::vector<uint8_t> apply_forward_transform(std::span<const uint8_t> inp
             return forward_video4k_transform(input);
         case StreamType::TextEnwik:
             return forward_enwik_transform(input);
+        case StreamType::Text:
+            return forward_text_transform(input);
         default:
             return std::vector<uint8_t>(input.begin(), input.end());
     }
@@ -142,6 +144,8 @@ inline std::vector<uint8_t> apply_inverse_transform(std::span<const uint8_t> inp
             return inverse_video4k_transform(input);
         case StreamType::TextEnwik:
             return inverse_enwik_transform(input);
+        case StreamType::Text:
+            return inverse_text_transform(input);
         default:
             return std::vector<uint8_t>(input.begin(), input.end());
     }

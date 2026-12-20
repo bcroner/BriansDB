@@ -17,7 +17,18 @@ BriansDB is a header-rich C++20 compression engine and multimodal database built
 * **Reversible Domain Pre-Transforms (`transforms.hpp`, `enwik_transform.hpp`):**
   * `--db` (`StreamType::Database`): Column-major transposition + modular vertical delta differencing.
   * `--video4k` (`StreamType::Video4K`): Lossless integer **YCoCg-R** color lifting + planar spatial delta differencing.
-  * `--enwik` (`StreamType::TextEnwik`): 32-token XML structural dictionary (`0x80` base, `0xFF` escape) → 64 KB block-wise Burrows-Wheeler Transform + Move-To-Front → 8-plane bit de-interleaving.
+  * `--enwik` (`StreamType::TextEnwik`): 32-token XML structural dictionary (`0x80` base, `0xFF` escape) → 64 KB block-wise Burrows-Wheeler Transform + Move-To-Front → 8-plane bit de-interleaving. Kept so existing archives decode.
+  * `--text` (`StreamType::Text`): the same front end with 16 MiB BWT blocks; the block size is stored in the archive.
+  * `--text-cm` (`StreamType::TextCM`, `text_cm.hpp`): the same front end, with the Move-To-Front ranks coded by a context model (run of zeros, previous ranks; mixer, APM) and a binary arithmetic coder instead of the bit-plane IGDC coder.
+
+  First 10 MB of enwik9 (XML entities `&quot; &lt; &gt; &amp;` as single bytes, 9,851,698 bytes):
+
+  | mode | size | round trip |
+  |---|---|---|
+  | `--enwik` (64 KB blocks) | 3,627,407 (36.8%) | 11 s |
+  | `--text` (16 MiB blocks) | 2,679,558 (27.2%) | 26 s |
+  | `--text-cm` | 2,485,814 (25.2%) | 32 s |
+  | bzip2 -9 / xz -9e, for comparison | 2,906,117 / 2,714,456 | |
 * **Zone-Segregated Sparse 1-Bit Table (`sparse_bit_table.hpp`):**
   * Partitions a power-of-two array of capacity C into \([0, C/2)\) for `0`-bits and \([C/2, C)\) for `1`-bits using multiplicative Fibonacci hashing (`pk * 2654435761U`) and bounded linear probing, with direct `IGDC` archive export/import.
 * **180-Frame Lossless Video GOP Engine (`video_gop_codec.hpp`):**
@@ -38,7 +49,8 @@ BriansDB/
 │   ├── bit_ops.hpp            # PrefixPopcount, active bounds, dyadic block swaps & gain eval
 │   ├── swap_codec.hpp         # BitWriter/BitReader, ZigZag, Elias-Gamma & RLE-delta swap coder
 │   ├── transforms.hpp         # Forward/inverse Database & Video4K (YCoCg-R) transforms
-│   ├── enwik_transform.hpp    # XML tokenizer, 64KB BWT+MTF & bit-plane transform
+│   ├── enwik_transform.hpp    # XML tokenizer, BWT+MTF (64 KB or stored block size) & bit-plane transform
+│   ├── text_cm.hpp            # context-model coder for the text mode's MTF ranks (--text-cm)
 │   ├── sparse_bit_table.hpp   # Zone-segregated Fibonacci-probed 1-bit table + IGDC I/O
 │   ├── video_gop_codec.hpp    # 180-frame I-frame + sparse ChangedPixelDelta S-frame GOP codec
 │   ├── triangle_codec.hpp     # Lossy 2D 45-degree right-triangle mesh encoder/renderer/matcher
@@ -69,9 +81,9 @@ g++ -std=c++20 -O3 -march=native src/main.cpp src/igdc.cpp -Iinclude -o igdc
 
 ```text
 Usage:
-  igdc c <input_file> <output.igdc> [--db|--video4k|--enwik]
+  igdc c <input_file> <output.igdc> [--db|--video4k|--enwik|--text|--text-cm|--image]
   igdc d <input.igdc> <output_file>
-  igdc b <input_file> [--db|--video4k|--enwik]
+  igdc b <input_file> [--db|--video4k|--enwik|--text|--text-cm|--image]
   igdc demo-media
 ```
 

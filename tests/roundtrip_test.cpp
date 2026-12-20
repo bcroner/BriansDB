@@ -10,7 +10,8 @@ using namespace igdc;
 
 static int tests = 0, fails = 0;
 static const StreamType kTypes[] = {StreamType::GenericBinary, StreamType::Database,
-                                    StreamType::Video4K, StreamType::TextEnwik};
+                                    StreamType::Video4K, StreamType::TextEnwik,
+                                    StreamType::Text, StreamType::TextCM};
 
 static void check(const std::vector<uint8_t>& v, StreamType t, const char* what) {
     ++tests;
