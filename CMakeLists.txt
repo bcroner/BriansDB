@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(IGDC_BriansDB VERSION 0.1.0 LANGUAGES CXX)
+project(IGDC_BriansDB VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -12,6 +12,11 @@ else()
 endif()
 
 include_directories(include)
+
+# libsais (Apache-2.0): suffix sorting for the whole-input BWT (--text-whole)
+add_library(libsais STATIC third_party/libsais/libsais.c)
+set_source_files_properties(third_party/libsais/libsais.c PROPERTIES COMPILE_OPTIONS "-w")
+link_libraries(libsais)
 find_package(Threads REQUIRED)   # live mode codes stripes on several threads
 link_libraries(Threads::Threads)
 

@@ -1,5 +1,21 @@
 # BriansDB / IGDC fixes (archive format version 2)
 
+## Whole-input text mode; enwik9 as one block
+
+* `include/text_cm_whole.hpp`, `igdc c ... --text-whole` (stream type 9): the
+  TextCM pipeline with one BWT over the whole input, sorted and inverted by
+  libsais (`third_party/libsais`, Apache-2.0, v2.12.3). Falls back to the
+  fewest equal blocks that fit the memory budget. Rank-coder tables grow to
+  2^24 slots for large inputs. Older archive types are unchanged.
+* enwik9 in one 1 GB block: 176,457,263 bytes, 518 s / 563 s, 5.95 GB peak.
+* `tests/roundtrip_test.cpp`: the new type on every pattern, and a forced
+  split into three blocks.
+* `hutter/tcm.cpp`: table sizes set at build time (`-DTCM_TBITS=26
+  -DTCM_MBITS=24` for enwik9: 2^26-slot context tables, 6.4 GiB, and a
+  16M-entry match table). `hutter/gcm.cpp` (the grammar compressor with a
+  profitability check) and `hutter/iterate.cpp` (the iterated
+  nibble-dictionary experiment) are added.
+
 ## Maximum-compression and live modes for images, video and 3D/4D
 
 * `include/cm_core.hpp`: the context-mixing core shared by the text and pixel

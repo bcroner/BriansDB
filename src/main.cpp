@@ -33,6 +33,7 @@ igdc::StreamType parse_stream_type(std::string_view flag) {
     if (flag == "--image") return igdc::StreamType::Image;
     if (flag == "--text") return igdc::StreamType::Text;
     if (flag == "--text-cm") return igdc::StreamType::TextCM;
+    if (flag == "--text-whole") return igdc::StreamType::TextCMWhole;
     if (flag == "--image-max") return igdc::StreamType::ImageMax;
     if (flag == "--image-live") return igdc::StreamType::ImageLive;
     return igdc::StreamType::GenericBinary;
@@ -46,6 +47,7 @@ const char* stream_type_name(igdc::StreamType type) {
         case igdc::StreamType::Image:    return "Image (MED predict + bit planes)";
         case igdc::StreamType::Text:     return "Text (16 MiB BWT blocks + IGDC)";
         case igdc::StreamType::TextCM:   return "Text (16 MiB BWT blocks + context-model ranks)";
+        case igdc::StreamType::TextCMWhole: return "Text (whole input as one BWT block + context-model ranks)";
         case igdc::StreamType::ImageMax: return "Image, maximum compression (context-model residuals)";
         case igdc::StreamType::ImageLive: return "Image, live mode (striped Golomb-Rice)";
         default:                         return "GenericBinary";
@@ -191,9 +193,9 @@ int main(int argc, char* argv[]) {
     if (argc < 3) {
         std::cout << "IGDC - I'm Going To Disneyland Compression (BriansDB)\n"
                   << "Usage:\n"
-                  << "  igdc c <input_file> <output.igdc> [--db|--video4k|--enwik|--text|--text-cm|--image|--image-max|--image-live]\n"
+                  << "  igdc c <input_file> <output.igdc> [--db|--video4k|--enwik|--text|--text-cm|--text-whole|--image|--image-max|--image-live]\n"
                   << "  igdc d <input.igdc> <output_file>\n"
-                  << "  igdc b <input_file> [--db|--video4k|--enwik|--text|--text-cm|--image|--image-max|--image-live]\n"
+                  << "  igdc b <input_file> [--db|--video4k|--enwik|--text|--text-cm|--text-whole|--image|--image-max|--image-live]\n"
                   << "  igdc vc <in.yuv> <out> <width> <height> [--max|--live|--standard] [--nomotion]   raw YUV 4:2:0 video\n"
                   << "  igdc vd <in> <out.yuv>\n"
                   << "  igdc sc <in.raw> <out> <width> <height> <depth> <frames> <channels> [--max|--live]   3D/4D volume\n"

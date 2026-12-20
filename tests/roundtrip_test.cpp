@@ -1,8 +1,10 @@
 // Lossless round-trip tests for IGDC. Build:
 //   g++ -std=c++20 -O2 -Iinclude tests/roundtrip_test.cpp src/igdc_engine.cpp -o roundtrip_test
 #include "igdc.hpp"
+#include "text_cm_whole.hpp"
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <random>
 #include <string>
 #include <vector>
@@ -11,7 +13,7 @@ using namespace igdc;
 static int tests = 0, fails = 0;
 static const StreamType kTypes[] = {StreamType::GenericBinary, StreamType::Database,
                                     StreamType::Video4K, StreamType::TextEnwik,
-                                    StreamType::Text, StreamType::TextCM};
+                                    StreamType::Text, StreamType::TextCM, StreamType::TextCMWhole};
 
 static void check(const std::vector<uint8_t>& v, StreamType t, const char* what) {
     ++tests;
@@ -47,6 +49,20 @@ int main() {
             }
             for (auto t : kTypes) check(v, t, "pattern");
         }
+    }
+    // TextCMWhole split into blocks when one block would exceed the memory
+    // budget (5 bytes per byte): 3 MB of markup at a 6 MB budget -> 3 blocks
+    {
+        std::mt19937 rng(9);
+        const char* words[] = {"<page>", "the ", "[[link]]", "&quot;", "of ", "{{cite}}", "\n", "and "};
+        std::vector<uint8_t> v;
+        while (v.size() < 3000000) { const char* w = words[rng() % 8]; v.insert(v.end(), w, w + std::strlen(w)); }
+        const size_t blk = igdc::text_cm_whole::choose_block(v.size(), 6000000);
+        const auto a = igdc::text_cm_whole::compress(v, 6000000);
+        const auto b = igdc::text_cm_whole::decompress(a);
+        ++tests;
+        if (b != v || blk >= v.size()) { ++fails; std::printf("FAIL: TextCMWhole split into blocks\n"); }
+        else std::printf("TextCMWhole split: %zu bytes in blocks of %zu -> %zu bytes\n", v.size(), blk, a.size());
     }
     double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     std::printf("total: %d tests, %d failures, %.1f s\n", tests, fails, s);

@@ -197,7 +197,14 @@ struct APM {
 // ---------------- the predictor ----------------
 constexpr int NORD = 7;            // orders 0..6
 constexpr int NEXTRA = 9;          // word alone, sparse x2, column, 3 words, markup state, order 8, order 12, prev word + 2 bytes
-constexpr int TBITS = 24;          // 16M slots per table
+#ifndef TCM_TBITS
+#define TCM_TBITS 24
+#endif
+#ifndef TCM_MBITS
+#define TCM_MBITS 22
+#endif
+constexpr int TBITS = TCM_TBITS;   // 2^TBITS slots per table (24: 16M; 26 for enwik9, 6.4 GiB of tables)
+constexpr int MBITS = TCM_MBITS;   // match model: 2^MBITS hashed positions
 
 struct Predictor {
     std::vector<uint32_t> tbl[NORD + 1 + NEXTRA];   // orders 0..6, word+prev word, extras
@@ -244,7 +251,7 @@ struct Predictor {
     static constexpr int MINLEN = 7;
 
     static int sq(int d) { return squash(d); }
-    Predictor() : run(64 * 2, 1u << 31), mtab(1u << 22), mx((2 + CONF) * NT + 2 + 3 * RZN + 2 * LSTM, 256 * 3 * (LSTM_SEL ? 8 : 1)), mx2((2 + CONF) * NT + 2 + 3 * RZN + 2 * LSTM, 256 * 256), mx3((2 + CONF) * NT + 2 + 3 * RZN + 2 * LSTM, 256 * 64), mfinal(4 + RZNGD + LSTM, 256), a1(256), a2(65536), a3(1 << 16) {
+    Predictor() : run(64 * 2, 1u << 31), mtab(1u << MBITS), mx((2 + CONF) * NT + 2 + 3 * RZN + 2 * LSTM, 256 * 3 * (LSTM_SEL ? 8 : 1)), mx2((2 + CONF) * NT + 2 + 3 * RZN + 2 * LSTM, 256 * 256), mx3((2 + CONF) * NT + 2 + 3 * RZN + 2 * LSTM, 256 * 64), mfinal(4 + RZNGD + LSTM, 256), a1(256), a2(65536), a3(1 << 16) {
         for (auto& t : tbl) t.assign(1u << TBITS, 1u << 31);
         for (auto& t : fast) t.assign(1u << TBITS, 32768);
         hist.reserve(1 << 20);
@@ -480,7 +487,7 @@ struct Predictor {
             if (n >= MINLEN) {
                 uint32_t mh = 0;
                 for (size_t k = n - MINLEN; k < n; ++k) mh = (mh + hist[k] + 1) * 0x6F4F2A35u;
-                mh >>= 10;
+                mh >>= 32 - MBITS;
                 if (mlen == 0) {
                     const uint32_t cand = mtab[mh];
                     if (cand > 0 && cand < n) {
