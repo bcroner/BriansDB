@@ -64,6 +64,46 @@ int main() {
         std::printf("IGDC video records: long/gray/rgba/partial checked\n");
     }
 
+    // Every storage mode, and a database mixing them: save, reload, full and partial clips.
+    {
+        MultimodalDB mix;
+        const char* names[] = {"standard", "max", "live"};
+        std::vector<std::pair<uint64_t, std::pair<const std::vector<uint8_t>*, Dimensions4D>>> ids;
+        for (int m = 0; m < 3; ++m) {
+            MultimodalDB mdb;
+            mdb.set_storage_mode(StorageMode(m));
+            mix.set_storage_mode(StorageMode(m));
+            const uint64_t i1 = mdb.insert("img", MediaKind::Image2D, {32, 32, 1, 1, 3}, img);
+            const uint64_t i2 = mdb.insert("vid", MediaKind::Video2D, {16, 16, 1, 6, 3}, vid);
+            const uint64_t i3 = mdb.insert("vol3d", MediaKind::Scene3D, {8, 8, 8, 1, 4}, v3);
+            const uint64_t i4 = mdb.insert("vol4d", MediaKind::Scene4D, {8, 8, 8, 2, 4}, v4);
+            ids.push_back({mix.insert("img", MediaKind::Image2D, {32, 32, 1, 1, 3}, img), {&img, {32, 32, 1, 1, 3}}});
+            ids.push_back({mix.insert("vol4d", MediaKind::Scene4D, {8, 8, 8, 2, 4}, v4), {&v4, {8, 8, 8, 2, 4}}});
+            const std::string path = std::string("/tmp/tm_") + names[m] + ".bdb";
+            mdb.save_db(path);
+            MultimodalDB rm; rm.load_db(path);
+            CHECK(decompress(rm.extract_clip_igdc(i1, {0, 32, 0, 32, 0, 1, 0, 1})) == img, names[m]);
+            CHECK(decompress(rm.extract_clip_igdc(i2, {0, 16, 0, 16, 0, 1, 0, 6})) == vid, names[m]);
+            CHECK(decompress(rm.extract_clip_igdc(i3, {0, 8, 0, 8, 0, 8, 0, 1})) == v3, names[m]);
+            CHECK(decompress(rm.extract_clip_igdc(i4, {0, 8, 0, 8, 0, 8, 0, 2})) == v4, names[m]);
+            std::vector<uint8_t> want;   // 4D partial clip: x 2..5, y 1..4, z 3..6, t 1
+            for (uint32_t z = 3; z < 7; ++z)
+                for (uint32_t y = 1; y < 5; ++y)
+                    for (uint32_t x = 2; x < 6; ++x)
+                        for (uint32_t c = 0; c < 4; ++c) want.push_back(v4[(((size_t(1) * 8 + z) * 8 + y) * 8 + x) * 4 + c]);
+            CHECK(decompress(rm.extract_clip_igdc(i4, {2, 6, 1, 5, 3, 7, 1, 2})) == want, names[m]);
+            CHECK(rm.search_3d4d(rm.get_record(3).index_3d4d).front().label == "vol4d", names[m]);
+            std::printf("storage %-8s: records reload and extract\n", names[m]);
+        }
+        mix.save_db("/tmp/tmix.bdb");
+        MultimodalDB rx; rx.load_db("/tmp/tmix.bdb");
+        for (auto& [id, rd] : ids) {
+            const auto& d = rd.second;
+            CHECK(decompress(rx.extract_clip_igdc(id, {0, d.width, 0, d.height, 0, d.depth, 0, d.frames})) == *rd.first, "mixed modes");
+        }
+        std::printf("database mixing all three storage modes: checked\n");
+    }
+
     auto show = [](const char* q, const std::vector<SearchHit>& h) {
         std::printf("%s:", q); for (auto& x : h) std::printf("  %s(%.3f@%u)", x.label.c_str(), x.score, x.matched_frame_offset); std::printf("\n"); };
     auto h1 = re.search_2d(re.get_record(0).index_2d); show("query img_a", h1);

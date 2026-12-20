@@ -1,5 +1,6 @@
 #include "igdc.hpp"
 #include "media_db.hpp"
+#include <array>
 #include <chrono>
 #include <cstring>
 #include <fstream>
@@ -110,6 +111,79 @@ int run_media_demo() {
 
 } // namespace
 
+// Raw video (planar YUV 4:2:0) and volume commands. Their dimensions are not
+// in the raw file, so they are given on the command line.
+//   video archive: "IGV1" | uint8 flags (bit 0 motion compensation) | IGDV, IGDX or IGDL stream
+int run_media_command(const std::string& mode, int argc, char* argv[]) {
+    auto has = [&](const char* f) { for (int a = 2; a < argc; ++a) if (std::string_view(argv[a]) == f) return true; return false; };
+    auto pick = [&]() { return has("--live") ? 2 : has("--standard") ? 0 : 1; };   // default: maximum
+    const char* mode_name[] = {"standard", "maximum", "live"};
+    if (mode == "vc") {
+        if (argc < 6) throw std::runtime_error("usage: igdc vc <in.yuv> <out> <width> <height> [--max|--live|--standard] [--nomotion]");
+        const uint32_t w = uint32_t(std::stoul(argv[4])), h = uint32_t(std::stoul(argv[5]));
+        const auto raw = read_file(argv[2]);
+        const auto d = igdc::video::plane_dims(w, h);
+        const size_t fb = size_t(d[0].w) * d[0].h + 2 * size_t(d[1].w) * d[1].h;
+        if (fb == 0 || raw.empty() || raw.size() % fb) throw std::runtime_error("file size is not a whole number of YUV 4:2:0 frames");
+        const size_t nf = raw.size() / fb;
+        std::vector<std::array<std::vector<uint8_t>, 3>> frames(nf);
+        for (size_t f = 0, at = 0; f < nf; ++f)
+            for (int c = 0; c < 3; ++c) {
+                const size_t n = size_t(d[c].w) * d[c].h;
+                frames[f][c].assign(raw.begin() + std::ptrdiff_t(at), raw.begin() + std::ptrdiff_t(at + n));
+                at += n;
+            }
+        const int m = pick();
+        const bool motion = !has("--nomotion");
+        std::vector<uint8_t> out = {'I', 'G', 'V', '1', uint8_t(motion ? 1 : 0)};
+        const auto s = m == 2 ? igdc::live::encode_video(frames, w, h) : igdc::video::encode(frames, w, h, motion, m == 1);
+        out.insert(out.end(), s.begin(), s.end());
+        write_file(argv[3], out);
+        std::cout << "[Video, " << mode_name[m] << "] " << nf << " frames, " << raw.size() << " -> " << out.size() << " bytes\n";
+        return 0;
+    }
+    if (mode == "vd") {
+        if (argc < 4) throw std::runtime_error("usage: igdc vd <in> <out.yuv>");
+        const auto in = read_file(argv[2]);
+        if (in.size() < 9 || std::memcmp(in.data(), "IGV1", 4) != 0) throw std::runtime_error("not an igdc video archive");
+        const bool motion = in[4] & 1;
+        const std::span<const uint8_t> s(in.data() + 5, in.size() - 5);
+        uint32_t w = 0, h = 0;
+        std::vector<std::array<std::vector<uint8_t>, 3>> frames;
+        if (std::memcmp(s.data(), "IGDL", 4) == 0) frames = igdc::live::decode_video(s, w, h);
+        else frames = igdc::video::decode(s, w, h, motion);
+        std::vector<uint8_t> raw;
+        for (auto& f : frames) for (auto& p : f) raw.insert(raw.end(), p.begin(), p.end());
+        write_file(argv[3], raw);
+        std::cout << "Decompressed " << frames.size() << " frames of " << w << "x" << h << ", " << raw.size() << " bytes\n";
+        return 0;
+    }
+    if (mode == "sc") {
+        if (argc < 9) throw std::runtime_error("usage: igdc sc <in.raw> <out> <width> <height> <depth> <frames> <channels> [--max|--live]");
+        uint32_t v[5];
+        for (int i = 0; i < 5; ++i) v[i] = uint32_t(std::stoul(argv[4 + i]));
+        const auto raw = read_file(argv[2]);
+        const int m = has("--live") ? 2 : 1;
+        const auto out = m == 2 ? igdc::live::encode_volume(raw, v[0], v[1], v[2], v[3], v[4])
+                                : igdc::volume::encode(raw, v[0], v[1], v[2], v[3], v[4]);
+        write_file(argv[3], out);
+        std::cout << "[Volume, " << mode_name[m] << "] " << raw.size() << " -> " << out.size() << " bytes\n";
+        return 0;
+    }
+    if (mode == "sd") {
+        if (argc < 4) throw std::runtime_error("usage: igdc sd <in> <out.raw>");
+        const auto in = read_file(argv[2]);
+        uint32_t w, h, d, f, ch;
+        const auto raw = igdc::volume::is_volume_stream(in) ? igdc::volume::decode(in, w, h, d, f, ch)
+                                                            : igdc::live::decode_volume(in, w, h, d, f, ch);
+        write_file(argv[3], raw);
+        std::cout << "Decompressed " << w << "x" << h << "x" << d << ", " << f << " frame(s), " << ch << " channel(s): "
+                  << raw.size() << " bytes\n";
+        return 0;
+    }
+    return -1;
+}
+
 int main(int argc, char* argv[]) {
     if (argc >= 2 && std::string_view(argv[1]) == "demo-media") {
         return run_media_demo();
@@ -120,12 +194,17 @@ int main(int argc, char* argv[]) {
                   << "  igdc c <input_file> <output.igdc> [--db|--video4k|--enwik|--text|--text-cm|--image|--image-max|--image-live]\n"
                   << "  igdc d <input.igdc> <output_file>\n"
                   << "  igdc b <input_file> [--db|--video4k|--enwik|--text|--text-cm|--image|--image-max|--image-live]\n"
+                  << "  igdc vc <in.yuv> <out> <width> <height> [--max|--live|--standard] [--nomotion]   raw YUV 4:2:0 video\n"
+                  << "  igdc vd <in> <out.yuv>\n"
+                  << "  igdc sc <in.raw> <out> <width> <height> <depth> <frames> <channels> [--max|--live]   3D/4D volume\n"
+                  << "  igdc sd <in> <out.raw>\n"
                   << "  igdc demo-media\n";
         return 1;
     }
 
     const std::string mode = argv[1];
     try {
+        if (mode == "vc" || mode == "vd" || mode == "sc" || mode == "sd") return run_media_command(mode, argc, argv);
         if (mode == "c") {
             if (argc < 4) throw std::runtime_error("Missing output path");
             igdc::StreamType type = (argc >= 5) ? parse_stream_type(argv[4]) : igdc::StreamType::GenericBinary;

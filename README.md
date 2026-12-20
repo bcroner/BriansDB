@@ -73,6 +73,25 @@ Speed on this development machine (x86-64, one core): 8 frames 4K, maximum
 59 s to encode and 35 s to decode; live 1.06 s and 0.66 s (12 fps decode on
 one core, 18 fps on two).
 
+### Using the modes
+
+Command line:
+
+    igdc c frame.ppm frame.igdc --image-max            # or --image-live
+    igdc vc clip.yuv clip.igv 3840 2160 --max          # raw YUV 4:2:0; --live, --standard, --nomotion
+    igdc vd clip.igv clip.yuv
+    igdc sc scene.raw scene.igs 480 272 8 4 4          # width height depth frames channels; --live
+    igdc sd scene.igs scene.raw
+
+Media database: `MultimodalDB::set_storage_mode(StorageMode::Max | Live |
+Standard)` picks how new records keep their lossless data (default `Max`).
+Max stores images and video with the context-model coder and 3D/4D scenes
+with the volume codec; Live stores every kind with the live codec; Standard
+is the earlier behaviour (bit tables for images and scenes). Records already
+in a `.bdb` keep their format, and a database may mix them. A 4D scene of
+480x272x8 voxels x 4 frames x RGBA (16.7 MB) takes 14,082,611 bytes of
+`.bdb` in Standard, 1,571,528 in Max and 2,025,767 in Live.
+
 ### Live mode on BriansRISCV (RTL simulation, `tests/riscv/`)
 
 The kernel runs bare-metal on the 4-core BriansRISCV cluster (rv64im), every

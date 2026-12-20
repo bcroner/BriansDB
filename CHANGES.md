@@ -16,6 +16,11 @@
   with cycle and instruction counts.
 * Tests: image, video and volume tests cover every mode (282, 120 and 1,296
   cases); the round-trip test covers the new text and stream types.
+* Wired in: `igdc vc`/`vd` (raw YUV 4:2:0 video) and `igdc sc`/`sd` (volumes)
+  in maximum, live or standard mode. The media database has a storage mode
+  (`StorageMode::Max` by default, `Live`, `Standard`); scenes are no longer
+  kept as raw bit tables. Clip extraction reads every stream format, old ones
+  included. The database test covers each mode and a database mixing them.
 
 ## Text modes with large blocks and a context-model coder
 
