@@ -50,6 +50,23 @@ computation per byte fits in the prize's 50-hour budget.
 Target: under 99,420,425 bytes for enwik9 including the decompressor, i.e.
 under about 9.9% of the input.
 
+### All of enwik9, one stream, round trip verified
+
+tcm without the LSTM, with 2^26-slot context tables and a 16M-entry match
+table (`-DLSTM=0 -DTCM_TBITS=26 -DTCM_MBITS=24`), on the entity-transformed
+enwik9 (980,080,307 bytes; the transform is reversible because bytes 1-4
+never occur in enwik9):
+
+| | |
+|---|---|
+| compressed | **154,196,364 bytes (15.4% of 1,000,000,000)** |
+| compress | 17,669 s (4.9 h), peak 8.5 GiB |
+| decompress | 19,040 s (5.3 h), peak 8.5 GiB |
+| round trip | exact (decompressed output identical to the input, which reverses to enwik9's md5) |
+
+Both runs fit the prize's 10 GB of memory. One 2-core cloud machine; the LSTM
+version (`enwik9_lstm.sh`) runs about 6 times slower and is not in this table.
+
 ## Round 2 (first 10 MB of enwik9, measured one change at a time)
 
 | change | size |

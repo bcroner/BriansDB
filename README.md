@@ -32,6 +32,8 @@ BriansDB is a header-rich C++20 compression engine and multimodal database built
   * `--text-whole` (`StreamType::TextCMWhole`, `text_cm_whole.hpp`): `--text-cm` with the whole input as one BWT block, sorted by libsais (`third_party/libsais`, Apache-2.0) in linear time at about 5 bytes per input byte. If one block would exceed the memory budget (default 5 GB of sort memory), the input is split into the fewest equal blocks that fit (for example two 500 MB blocks).
 
   All of enwik9 (1,000,000,000 bytes) as one block: **176,457,263 bytes (17.6%)**; compress 518 s at 5.95 GB peak memory, decompress 563 s at 5.15 GB, round trip exact. That is under the Hutter Prize's 10 GB, so no split was needed.
+
+  For comparison, the context-mixing coder in `hutter/` (no LSTM, one stream over the whole file): **154,196,364 bytes (15.4%)**, round trip exact; see `hutter/README.md`.
 * **Zone-Segregated Sparse 1-Bit Table (`sparse_bit_table.hpp`):**
   * Partitions a power-of-two array of capacity C into \([0, C/2)\) for `0`-bits and \([C/2, C)\) for `1`-bits using multiplicative Fibonacci hashing (`pk * 2654435761U`) and bounded linear probing, with direct `IGDC` archive export/import.
 * **180-Frame Lossless Video GOP Engine (`video_gop_codec.hpp`):**
