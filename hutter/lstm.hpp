@@ -13,6 +13,8 @@
 #include <algorithm>
 #if defined(__AVX2__) && defined(__FMA__)
 #include <immintrin.h>
+#elif defined(__ARM_NEON)
+#include <arm_neon.h>   // Apple silicon and other 64-bit ARM
 #endif
 
 namespace lstm {
@@ -33,6 +35,16 @@ static inline float dot(const float* a, const float* b, int n) {
     float s = _mm_cvtss_f32(h);
     for (; i < n; ++i) s += a[i] * b[i];
     return s;
+#elif defined(__ARM_NEON)
+    float32x4_t s0 = vdupq_n_f32(0), s1 = vdupq_n_f32(0);
+    int i = 0;
+    for (; i + 8 <= n; i += 8) {
+        s0 = vfmaq_f32(s0, vld1q_f32(a + i), vld1q_f32(b + i));
+        s1 = vfmaq_f32(s1, vld1q_f32(a + i + 4), vld1q_f32(b + i + 4));
+    }
+    float s = vaddvq_f32(vaddq_f32(s0, s1));
+    for (; i < n; ++i) s += a[i] * b[i];
+    return s;
 #else
     float s = 0;
     for (int i = 0; i < n; ++i) s += a[i] * b[i];
@@ -46,6 +58,11 @@ static inline void axpy(float* y, float a, const float* x, int n) {
     const __m256 va = _mm256_set1_ps(a);
     int i = 0;
     for (; i + 8 <= n; i += 8) _mm256_storeu_ps(y + i, _mm256_fmadd_ps(va, _mm256_loadu_ps(x + i), _mm256_loadu_ps(y + i)));
+    for (; i < n; ++i) y[i] += a * x[i];
+#elif defined(__ARM_NEON)
+    const float32x4_t va = vdupq_n_f32(a);
+    int i = 0;
+    for (; i + 4 <= n; i += 4) vst1q_f32(y + i, vfmaq_f32(vld1q_f32(y + i), va, vld1q_f32(x + i)));
     for (; i < n; ++i) y[i] += a * x[i];
 #else
     for (int i = 0; i < n; ++i) y[i] += a * x[i];
