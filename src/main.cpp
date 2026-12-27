@@ -1,3 +1,4 @@
+#include "sql_cli.hpp"
 #include "igdc.hpp"
 #include "media_db.hpp"
 #include <array>
@@ -187,6 +188,10 @@ int run_media_command(const std::string& mode, int argc, char* argv[]) {
 }
 
 int main(int argc, char* argv[]) {
+    if (argc >= 2 && std::string_view(argv[1]) == "sql") {
+        return briansdb::sql::run_sql_cli(argc, argv);
+    }
+
     if (argc >= 2 && std::string_view(argv[1]) == "demo-media") {
         return run_media_demo();
     }

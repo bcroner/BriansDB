@@ -34,3 +34,9 @@ endforeach()
 
 # Lossless video benchmark on raw YUV 4:2:0 files: video_bench file.yuv width height frames
 add_executable(video_bench tests/video_bench.cpp src/igdc_engine.cpp)
+
+# SQL Engine unit test
+file(GLOB IGDC_NON_MAIN_SOURCES CONFIGURE_DEPENDS "src/*.cpp")
+list(FILTER IGDC_NON_MAIN_SOURCES EXCLUDE REGEX "main\\.cpp$")
+add_executable(test_sql_engine tests/test_sql_engine.cpp ${IGDC_NON_MAIN_SOURCES} third_party/libsais/libsais.c)
+target_include_directories(test_sql_engine PRIVATE include third_party/libsais)
