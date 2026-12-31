@@ -35,6 +35,7 @@
   now raise an error. The formats are unchanged.
 * **The continuous-integration file was not valid YAML**, so
   every recent run failed before it began. It now also runs on every branch.
+* The code did not build with Visual C++ (`__builtin_clzll` in `fixup_coder.hpp`).
 * **The SQL test checked nothing**: it used `assert`, which a Release build
   removes, and was not registered with ctest.
 * An unknown option or command is an error; an unknown option used to compress in
