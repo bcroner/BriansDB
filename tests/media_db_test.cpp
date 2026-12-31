@@ -1,9 +1,12 @@
 // Media database tests: .bdb save/reload fidelity, clip extraction, self-match search.
 #include "media_db.hpp"
 #include <cstdio>
+#include <filesystem>
+#include <string>
 #include <random>
 using namespace igdc;
 static int fails = 0;
+static std::string tmp(const std::string& name) { return (std::filesystem::temp_directory_path() / ("briansdb_" + name)).string(); }
 #define CHECK(c, msg) do { if (!(c)) { ++fails; std::printf("FAIL: %s\n", msg); } } while (0)
 
 static std::vector<uint8_t> blobs(std::mt19937& r, size_t n, int smooth) {
@@ -23,8 +26,8 @@ int main() {
     db.insert("vid", MediaKind::Video2D, {16, 16, 1, 6, 3}, vid);
     db.insert("vol3d", MediaKind::Scene3D, {8, 8, 8, 1, 4}, v3);
     db.insert("vol4d", MediaKind::Scene4D, {8, 8, 8, 2, 4}, v4);
-    db.save_db("/tmp/t.bdb");
-    MultimodalDB re; re.load_db("/tmp/t.bdb");
+    db.save_db(tmp("t.bdb"));
+    MultimodalDB re; re.load_db(tmp("t.bdb"));
     CHECK(re.size() == 5, "record count");
 
     // Full-extent clips must equal the original raw data after decompression.
@@ -49,8 +52,8 @@ int main() {
         const uint64_t a = vdb.insert("long", MediaKind::Video2D, {6, 5, 1, 200, 3}, longv);
         const uint64_t g = vdb.insert("gray", MediaKind::Video2D, {9, 7, 1, 5, 1}, gray);
         const uint64_t q = vdb.insert("rgba", MediaKind::Video2D, {8, 6, 1, 4, 4}, rgba);
-        vdb.save_db("/tmp/tv.bdb");
-        MultimodalDB rv; rv.load_db("/tmp/tv.bdb");
+        vdb.save_db(tmp("tv.bdb"));
+        MultimodalDB rv; rv.load_db(tmp("tv.bdb"));
         CHECK(decompress(rv.extract_clip_igdc(a, {0, 6, 0, 5, 0, 1, 0, 200})) == longv, "200-frame video, all frames");
         CHECK(decompress(rv.extract_clip_igdc(g, {0, 9, 0, 7, 0, 1, 0, 5})) == gray, "grayscale video");
         CHECK(decompress(rv.extract_clip_igdc(q, {0, 8, 0, 6, 0, 1, 0, 4})) == rgba, "RGBA video");
@@ -79,7 +82,7 @@ int main() {
             const uint64_t i4 = mdb.insert("vol4d", MediaKind::Scene4D, {8, 8, 8, 2, 4}, v4);
             ids.push_back({mix.insert("img", MediaKind::Image2D, {32, 32, 1, 1, 3}, img), {&img, {32, 32, 1, 1, 3}}});
             ids.push_back({mix.insert("vol4d", MediaKind::Scene4D, {8, 8, 8, 2, 4}, v4), {&v4, {8, 8, 8, 2, 4}}});
-            const std::string path = std::string("/tmp/tm_") + names[m] + ".bdb";
+            const std::string path = tmp(std::string("tm_") + names[m] + ".bdb");
             mdb.save_db(path);
             MultimodalDB rm; rm.load_db(path);
             CHECK(decompress(rm.extract_clip_igdc(i1, {0, 32, 0, 32, 0, 1, 0, 1})) == img, names[m]);
@@ -95,8 +98,8 @@ int main() {
             CHECK(rm.search_3d4d(rm.get_record(3).index_3d4d).front().label == "vol4d", names[m]);
             std::printf("storage %-8s: records reload and extract\n", names[m]);
         }
-        mix.save_db("/tmp/tmix.bdb");
-        MultimodalDB rx; rx.load_db("/tmp/tmix.bdb");
+        mix.save_db(tmp("tmix.bdb"));
+        MultimodalDB rx; rx.load_db(tmp("tmix.bdb"));
         for (auto& [id, rd] : ids) {
             const auto& d = rd.second;
             CHECK(decompress(rx.extract_clip_igdc(id, {0, d.width, 0, d.height, 0, d.depth, 0, d.frames})) == *rd.first, "mixed modes");

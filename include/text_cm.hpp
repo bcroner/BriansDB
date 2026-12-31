@@ -128,6 +128,8 @@ inline std::vector<uint8_t> decompress(std::span<const uint8_t> archive) {
     const size_t block = take<uint32_t>(archive, at);
     const uint32_t nblk = take<uint32_t>(archive, at);
     if (block == 0 && tok_len > 0) throw std::runtime_error("Invalid IGDC TextCM archive: block size 0");
+    if (nblk != (tok_len ? (tok_len - 1) / block + 1 : 0) || nblk > (archive.size() - at) / 4)
+        throw std::runtime_error("Invalid IGDC TextCM archive: block count");
     std::vector<uint32_t> prim(nblk);
     for (auto& p : prim) p = take<uint32_t>(archive, at);
     const uint64_t n = take<uint64_t>(archive, at);

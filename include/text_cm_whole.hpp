@@ -162,6 +162,7 @@ inline std::vector<uint8_t> decompress(std::span<const uint8_t> archive) {
     const uint32_t nblk = take<uint32_t>(archive, at);
     if (n > uint64_t(INT32_MAX) || (n && (block == 0 || nblk != (n + block - 1) / block)))
         throw std::runtime_error("Invalid IGDC TextCMWhole archive: bad sizes");
+    if (nblk > (archive.size() - at) / 4) throw std::runtime_error("Invalid IGDC TextCMWhole archive: block count");
     std::vector<uint32_t> prim(nblk);
     for (auto& p : prim) p = take<uint32_t>(archive, at);
     if (take<uint64_t>(archive, at) != n) throw std::runtime_error("Invalid IGDC TextCMWhole archive: inconsistent sizes");

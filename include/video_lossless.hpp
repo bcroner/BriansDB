@@ -363,6 +363,7 @@ inline std::vector<std::array<std::vector<uint8_t>, 3>> decode(std::span<const u
     w = image::take<uint32_t>(in, cur);
     h = image::take<uint32_t>(in, cur);
     const uint32_t nf = image::take<uint32_t>(in, cur);
+    image::check_dims({w, h}, nf, in.size(), "IGDV");
     const auto d3 = plane_dims(w, h);
     auto fr = decode_planes(in, cur, nf, {d3[0], d3[1], d3[2]}, {1, 2, 2}, use_motion, cm);
     std::vector<std::array<std::vector<uint8_t>, 3>> frames(nf);
@@ -419,8 +420,8 @@ inline std::vector<uint8_t> decode_interleaved(std::span<const uint8_t> in, uint
     frames = image::take<uint32_t>(in, cur);
     channels = image::take<uint32_t>(in, cur);
     const uint8_t flags = image::take<uint8_t>(in, cur);
-    if (channels == 0 || channels > 255 || uint64_t(w) * h * channels * frames > (1ull << 36))
-        throw std::runtime_error("IGDP: bad header");
+    if (channels == 0 || channels > 255) throw std::runtime_error("IGDP: bad header");
+    image::check_dims({w, h, channels}, frames, in.size(), "IGDP");
     const size_t n = size_t(w) * h, fb = n * channels;
     auto fr = decode_planes(in, cur, frames, std::vector<PlaneDims>(channels, PlaneDims{w, h}),
                             std::vector<int>(channels, 1), (flags & 1) != 0, (flags & 2) != 0);

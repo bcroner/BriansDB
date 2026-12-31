@@ -132,17 +132,21 @@ inline std::vector<std::vector<uint8_t>> decompress_video_gop_lossless(std::span
     const size_t pixels = static_cast<size_t>(gop.width) * gop.height;
     std::vector<std::vector<uint8_t>> frames;
     frames.reserve(gop.frame_count);
+    if (gop.iframe_igdc_size > gop_archive.size() - cursor) throw std::runtime_error("Invalid VideoGopArchive: truncated");
 
     // 1. Restore Frame 0 (I-Frame)
     std::vector<uint8_t> cur_yuv = igdc::decompress(gop_archive.subspan(cursor, gop.iframe_igdc_size));
     cursor += gop.iframe_igdc_size;
+    if (cur_yuv.size() != pixels * 3) throw std::runtime_error("Invalid VideoGopArchive: frame size");
     frames.push_back(inverse_video4k_transform(cur_yuv));
 
     // 2. Apply S-Frame sparse pixel changes for frames 1..frame_count-1
     for (uint16_t f = 1; f < gop.frame_count; ++f) {
         uint32_t sz = 0;
+        if (gop_archive.size() - cursor < sizeof(uint32_t)) throw std::runtime_error("Invalid VideoGopArchive: truncated");
         std::memcpy(&sz, gop_archive.data() + cursor, sizeof(uint32_t));
         cursor += sizeof(uint32_t);
+        if (sz > gop_archive.size() - cursor) throw std::runtime_error("Invalid VideoGopArchive: truncated");
 
         std::vector<uint8_t> raw_changes = igdc::decompress(gop_archive.subspan(cursor, sz));
         cursor += sz;
@@ -156,6 +160,7 @@ inline std::vector<std::vector<uint8_t>> decompress_video_gop_lossless(std::span
 
         for (size_t i = 0; i < count; ++i) {
             const uint32_t p = deltas[i].pixel_index;
+            if (p >= pixels) throw std::runtime_error("Invalid VideoGopArchive: pixel index");
             cy[p] = static_cast<uint8_t>(cy[p] + deltas[i].dy);
             cu[p] = static_cast<uint8_t>(cu[p] + deltas[i].du);
             cv[p] = static_cast<uint8_t>(cv[p] + deltas[i].dv);

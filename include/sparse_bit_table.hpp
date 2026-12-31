@@ -98,6 +98,9 @@ public:
         uint32_t num_pks = 0;
         std::memcpy(&num_pks, raw.data(), sizeof(uint32_t));
 
+        if (raw.size() - sizeof(uint32_t) < (static_cast<size_t>(num_pks) + 7) / 8) {
+            throw std::runtime_error("Invalid SparseBitTable IGDC payload");
+        }
         SparseBitTable table(16);
         for (uint32_t pk = 0; pk < num_pks; ++pk) {
             const uint8_t bit = (raw[sizeof(uint32_t) + (pk >> 3)] >> (pk & 7U)) & 1U;

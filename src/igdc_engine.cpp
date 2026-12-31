@@ -90,8 +90,10 @@ std::vector<uint8_t> encode_positions(const std::vector<uint64_t>& pos,
 
 std::vector<uint64_t> decode_positions(std::span<const uint8_t> data, uint64_t base,
                                        uint64_t range, uint64_t m, bool as_bitmap) {
+    if (m > range || (as_bitmap && data.size() < (range + 7) / 8))
+        throw std::runtime_error("Invalid IGDC archive: fix-up list size");
     std::vector<uint64_t> pos;
-    pos.reserve(static_cast<size_t>(m));
+    pos.reserve(static_cast<size_t>(std::min<uint64_t>(m, data.size() * 8)));
     if (as_bitmap) {
         for (uint64_t r = 0; r < range && pos.size() < m; ++r) {
             if (data[static_cast<size_t>(r >> 3)] & (1U << (r & 7U))) pos.push_back(base + r);
@@ -359,7 +361,7 @@ std::vector<uint8_t> decompress(std::span<const uint8_t> archive, const CodingHi
     }
 
     const uint64_t L = 1ULL << N;
-    if (transformed_size * 8ULL > L || zero_count > L ||
+    if (transformed_size > L / 8 || zero_count > L ||
         static_cast<uint64_t>(swap_bytes) + ones_bytes + zeros_bytes > archive.size() - cursor) {
         throw std::runtime_error("Invalid IGDC archive: inconsistent sizes");
     }
@@ -375,6 +377,8 @@ std::vector<uint8_t> decompress(std::span<const uint8_t> archive, const CodingHi
         for (uint32_t level_idx = 0; level_idx < N; ++level_idx) {
             const uint32_t uk = (N - 1U) - level_idx;
             const uint32_t index_bits = N - uk;
+            if (uint64_t(counts[level_idx]) * index_bits > uint64_t(swap_bytes) * 8)
+                throw std::runtime_error("Invalid IGDC archive: swap count");
             level_swaps[level_idx].resize(counts[level_idx]);
             for (uint32_t s = 0; s < counts[level_idx]; ++s) {
                 level_swaps[level_idx][s] = reader.read(index_bits);

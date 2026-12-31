@@ -2,13 +2,12 @@ name: IGDC Build & Lossless Verification
 
 on:
   push:
-    branches: [ main, master ]
-  pull_request:
-    branches: [ main, master ]
+  workflow_dispatch:
 
 jobs:
   build-and-test:
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
@@ -78,5 +77,9 @@ jobs:
           # Test 5: 1-Bit Sparse Tables, .bdb Persistence & 2D/Video/3D/4D Cross-Modal Search
           $BIN demo-media
 
-        - name: Run unit tests
+          # Test 6: SQL tables saved in a .bdb and read back
+          $BIN sql ci.bdb "CREATE TABLE rides (id INT64 PRIMARY KEY, name TEXT); INSERT INTO rides VALUES (1, 'Matterhorn')"
+          test "$($BIN sql ci.bdb --csv 'SELECT name FROM rides' | tr -d '\r' | tail -1)" = "Matterhorn"
+
+      - name: Run unit tests
         run: ctest --test-dir build -C Release --output-on-failure

@@ -8,7 +8,7 @@ BriansDB is a header-rich C++20 compression engine and multimodal database built
 
 ## Core Architecture & Features
 
-* **IGDC Hierarchical Dyadic Block-Swapping Codec (`igdc.hpp`, `igdc.cpp`, `bit_ops.hpp`, `bit_vector.hpp`):**
+* **IGDC Hierarchical Dyadic Block-Swapping Codec (`igdc.hpp`, `igdc_engine.cpp`, `bit_ops.hpp`, `bit_vector.hpp`):**
   * Pads input bit vectors with trailing `1`-bits up to \(L = 2^N\) and partitions indices into a canonical zero-zone \([0, Z)\) and one-zone \([Z, L)\).
   * Evaluates adjacent dyadic block swaps across scales \(k = N-1 \dots 1\) in O(1) using `PrefixPopcount`, comparing bit-cost-normalized gains across adjacent levels before descending to level k=0 single-bit swaps.
   * Discards the sorted bit vector entirely; decompression initializes Z leading `0`-bits and L-Z trailing `1`-bits and replays swaps in reverse chronological order.
@@ -44,6 +44,22 @@ BriansDB is a header-rich C++20 compression engine and multimodal database built
 
 ---
 
+
+## SQL database
+
+SQL tables and media records live in the same `.bdb` file. Joins, grouping,
+subqueries, transactions, ordered and spatial (R-tree) indexes, CSV import and
+export; tables are stored in columns compressed with IGDC. A checksummed journal
+brings back every finished statement after a crash.
+
+```bash
+igdc sql park.bdb "CREATE TABLE rides (id INT64 PRIMARY KEY, name TEXT, area BBOX);
+                   INSERT INTO rides VALUES (1, 'Matterhorn', BBOX(0,0,0, 40,40,45));
+                   IMPORT IMAGE 'matterhorn.ppm' AS 'Matterhorn';
+                   SELECT r.id, m.width, m.height FROM rides r JOIN media m ON m.label = r.name"
+```
+
+The language, file safety and limits are in [docs/SQL.md](docs/SQL.md).
 
 ## Maximum-compression and live modes (images, video, 3D/4D)
 
@@ -126,24 +142,26 @@ fabric, as built, loads each 256-gate program with 512 bus beats (16 KB) and
 BriansDB/
 ├── include/
 │   ├── igdc.hpp               # Public StreamType enum, ArchiveHeader, compress/decompress API
-│   ├── bit_vector.hpp         # Power-of-2 1-padding & BitStats preparation
-│   ├── bit_ops.hpp            # PrefixPopcount, active bounds, dyadic block swaps & gain eval
-│   ├── swap_codec.hpp         # BitWriter/BitReader, ZigZag, Elias-Gamma & RLE-delta swap coder
-│   ├── transforms.hpp         # Forward/inverse Database & Video4K (YCoCg-R) transforms
-│   ├── enwik_transform.hpp    # XML tokenizer, BWT+MTF (64 KB or stored block size) & bit-plane transform
-│   ├── text_cm.hpp            # context-model coder for the text mode's MTF ranks (--text-cm)
-│   ├── sparse_bit_table.hpp   # Zone-segregated Fibonacci-probed 1-bit table + IGDC I/O
-│   ├── video_gop_codec.hpp    # 180-frame I-frame + sparse ChangedPixelDelta S-frame GOP codec
-│   ├── triangle_codec.hpp     # Lossy 2D 45-degree right-triangle mesh encoder/renderer/matcher
-│   ├── tetra_math.hpp         # 3D Euler rotation, AABB culling & tetrahedral point containment
-│   ├── tetra_codec.hpp        # Lossy 3D/4D regular tetrahedron scene encoder & matcher
-│   ├── media_search.hpp       # Sliding-window spatiotemporal 2D & 3D/4D search helpers
-│   ├── db_serializer.hpp      # Binary POD/blob & compressed geometric archive .bdb I/O
-│   └── media_db.hpp           # MultimodalDB class (insert, search, extract_clip_igdc, save/load)
-├── src/
-│   ├── igdc.cpp               # Core IGDC hierarchical compression & decompression implementation
-│   └── main.cpp               # CLI entrypoint (c, d, b, demo-media)
-└── README.md
+│   ├── bit_vector.hpp, bit_ops.hpp, swap_codec.hpp, fixup_coder.hpp   # the IGDC core
+│   ├── transforms.hpp, enwik_transform.hpp   # reversible transforms: tables, video tiles, text
+│   ├── cm_core.hpp            # context mixing shared by the text and pixel coders
+│   ├── text_cm.hpp, text_cm_whole.hpp        # --text-cm, --text-whole
+│   ├── image_codec.hpp, residual_cm.hpp      # images: --image, --image-max
+│   ├── video_lossless.hpp, video_gop_codec.hpp   # video, and the earlier GOP format (read only)
+│   ├── volume_codec.hpp       # 3D/4D volumes
+│   ├── live_codec.hpp, live_kernel.h         # live mode
+│   ├── triangle_codec.hpp, tetra_codec.hpp, tetra_math.hpp, shape_match.hpp, media_search.hpp   # search
+│   ├── sparse_bit_table.hpp   # zone-segregated Fibonacci-probed 1-bit table
+│   ├── db_serializer.hpp, file_io.hpp        # .bdb parts; checksums, atomic replacement, locking
+│   ├── media_db.hpp           # MultimodalDB: media records and the .bdb container
+│   ├── sql_value.hpp, sql_parser.hpp, sql_table.hpp, sql_engine.hpp   # SQL
+│   ├── database.hpp           # Database: SQL tables and media in one file, with a journal
+│   └── sql_cli.hpp            # the igdc sql shell
+├── src/                       # igdc_engine.cpp (compress/decompress), main.cpp (command line)
+├── tests/                     # ctest suites; riscv/ runs the live kernel on BriansRISCV
+├── hutter/                    # enwik9 experiments
+├── docs/SQL.md
+└── third_party/libsais/
 ```
 
 ---
@@ -153,8 +171,13 @@ BriansDB/
 Requires a C++20 compiler (`GCC 11+`, `Clang 14+`, or `MSVC 2022+`) for `<bit>` (`std::countr_zero`, `std::countl_zero`, `std::popcount`, `std::bit_ceil`) and `std::span`:
 
 ```bash
-g++ -std=c++20 -O3 -march=native src/main.cpp src/igdc.cpp -Iinclude -o igdc
+cmake -B build
+cmake --build build -j
+ctest --test-dir build --output-on-failure      # about a minute and a half
 ```
+
+The program is `build/igdc` (`build\Release\igdc.exe` with Visual Studio). It is
+tuned for the machine it is built on; add `-DIGDC_NATIVE=OFF` for a copy to share.
 
 ---
 
@@ -162,9 +185,14 @@ g++ -std=c++20 -O3 -march=native src/main.cpp src/igdc.cpp -Iinclude -o igdc
 
 ```text
 Usage:
-  igdc c <input_file> <output.igdc> [--db|--video4k|--enwik|--text|--text-cm|--image]
+  igdc c <input_file> <output.igdc> [--db|--video4k|--enwik|--text|--text-cm|--text-whole|--image|--image-max|--image-live]
   igdc d <input.igdc> <output_file>
-  igdc b <input_file> [--db|--video4k|--enwik|--text|--text-cm|--image]
+  igdc b <input_file> [same options as c]
+  igdc vc <in.yuv> <out> <width> <height> [--max|--live|--standard] [--nomotion]
+  igdc vd <in> <out.yuv>
+  igdc sc <in.raw> <out> <width> <height> <depth> <frames> <channels> [--max|--live]
+  igdc sd <in> <out.raw>
+  igdc sql <file.bdb> [--csv] ["<statements>"]
   igdc demo-media
 ```
 
@@ -172,21 +200,21 @@ Usage:
 
 * **Compress a file (`c`):**
   ```bash
-  ./igdc c dataset.bin dataset.igdc --db
-  ./igdc c frame_4k.rgb frame_4k.igdc --video4k
-  ./igdc c enwik8 enwik8.igdc --enwik
+  build/igdc c dataset.bin dataset.igdc --db
+  build/igdc c frame_4k.rgb frame_4k.igdc --video4k
+  build/igdc c enwik8 enwik8.igdc --enwik
   ```
 * **Decompress an archive (`d`):**
   ```bash
-  ./igdc d dataset.igdc dataset_restored.bin
+  build/igdc d dataset.igdc dataset_restored.bin
   ```
 * **Benchmark & verify 100% lossless round-trip (`b`):**
   ```bash
-  ./igdc b enwik8 --enwik
+  build/igdc b enwik8 --enwik
   ```
 * **Run the Multimodal `.bdb` database, cross-modal search & 4D clip extraction demo (`demo-media`):**
   ```bash
-  ./igdc demo-media
+  build/igdc demo-media
   ```
 
 ---

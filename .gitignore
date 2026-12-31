@@ -1,2 +1,8 @@
 build/
 enwik9*
+
+# databases made while trying things out
+*.bdb
+*.bdb-journal
+*.bdb.lock
+!tests/data/*.bdb

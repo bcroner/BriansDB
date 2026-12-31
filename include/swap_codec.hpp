@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <bit>
 #include <cstdint>
 #include <span>
@@ -123,7 +124,7 @@ inline std::vector<std::vector<uint32_t>> decode_swaps_entropy(std::span<const u
         const uint32_t target_count = counts[level_idx];
         if (target_count == 0) continue;
 
-        level_swaps[level_idx].reserve(target_count);
+        level_swaps[level_idx].reserve(std::min<size_t>(target_count, stream.size() * 8));
         int64_t acc = 0;
         uint32_t decoded = 0;
 

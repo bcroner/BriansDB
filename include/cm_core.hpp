@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdint>
 #include <span>
+#include <stdexcept>
 #include <vector>
 
 namespace igdc::cm {
@@ -94,9 +95,15 @@ struct Coder {
     uint32_t x1 = 0, x2 = 0xFFFFFFFFu, x = 0;
     std::vector<uint8_t> out;
     std::span<const uint8_t> in;
-    size_t ip = 0;
-    uint32_t next() { return ip < in.size() ? in[ip++] : 0; }
-    void start_decode(std::span<const uint8_t> b) { in = b; ip = 0; mode = 2; x1 = 0; x2 = 0xFFFFFFFFu; x = 0; for (int i = 0; i < 4; ++i) x = (x << 8) | next(); }
+    size_t ip = 0, over = 0;
+    // The encoder writes exactly the bytes a decoder consumes; the margin only
+    // stops a damaged length field from decoding padding without end.
+    uint32_t next() {
+        if (ip < in.size()) return in[ip++];
+        if (++over > 64) throw std::runtime_error("Invalid IGDC archive: coded data ends early");
+        return 0;
+    }
+    void start_decode(std::span<const uint8_t> b) { in = b; ip = 0; over = 0; mode = 2; x1 = 0; x2 = 0xFFFFFFFFu; x = 0; for (int i = 0; i < 4; ++i) x = (x << 8) | next(); }
     int code(int bit, int p) {
         const uint32_t xmid = x1 + uint32_t((uint64_t(x2 - x1) * uint32_t(p)) >> 12);
         if (mode == 2) bit = x <= xmid;

@@ -5,10 +5,19 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release)
+endif()
+
+# Files do not depend on this setting: any build reads what any other wrote.
+option(IGDC_NATIVE "Tune for this machine's processor (turn off to share the program)" ON)
 if(MSVC)
-    add_compile_options(/W4 /O2)
+    add_compile_options(/W4 /EHsc /utf-8)
 else()
-    add_compile_options(-Wall -Wextra -Wpedantic -O3 -march=native)
+    add_compile_options(-Wall -Wextra -Wpedantic -O3)
+    if(IGDC_NATIVE)
+        add_compile_options(-march=native)
+    endif()
 endif()
 
 include_directories(include)
@@ -35,8 +44,17 @@ endforeach()
 # Lossless video benchmark on raw YUV 4:2:0 files: video_bench file.yuv width height frames
 add_executable(video_bench tests/video_bench.cpp src/igdc_engine.cpp)
 
-# SQL Engine unit test
-file(GLOB IGDC_NON_MAIN_SOURCES CONFIGURE_DEPENDS "src/*.cpp")
-list(FILTER IGDC_NON_MAIN_SOURCES EXCLUDE REGEX "main\\.cpp$")
-add_executable(test_sql_engine tests/test_sql_engine.cpp ${IGDC_NON_MAIN_SOURCES} third_party/libsais/libsais.c)
-target_include_directories(test_sql_engine PRIVATE include third_party/libsais)
+# SQL engine, and the database file (journal, damage, media in SQL)
+add_executable(test_sql_engine tests/test_sql_engine.cpp src/igdc_engine.cpp)
+add_test(NAME test_sql_engine COMMAND test_sql_engine)
+add_executable(database_test tests/database_test.cpp src/igdc_engine.cpp)
+add_test(NAME database_test COMMAND database_test ${CMAKE_CURRENT_SOURCE_DIR}/tests/data)
+
+# Random SQL compared with SQLite, which comes with Python
+add_executable(sql_driver tests/sql_driver.cpp src/igdc_engine.cpp)
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME sql_vs_sqlite COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/tests/sql_vs_sqlite.py $<TARGET_FILE:sql_driver>)
+endif()
+
+install(TARGETS igdc RUNTIME DESTINATION bin)

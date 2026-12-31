@@ -93,7 +93,7 @@ inline std::vector<Yuv> decode_video(std::span<const uint8_t> in, uint32_t& w, u
     size_t at = 4;
     w = image::take<uint32_t>(in, at); h = image::take<uint32_t>(in, at);
     const uint32_t nf = image::take<uint32_t>(in, at);
-    if (uint64_t(w) * h * nf > (1ull << 36)) throw std::runtime_error("IGDL: bad header");
+    image::check_dims({w, h}, nf, in.size(), "IGDL");
     const auto d = yuv_dims(w, h);
     std::vector<Yuv> frames(nf);
     for (uint32_t f = 0; f < nf; ++f)
@@ -198,7 +198,8 @@ inline std::vector<uint8_t> decode_volume(std::span<const uint8_t> in, uint32_t&
     size_t at = 4;
     w = image::take<uint32_t>(in, at); h = image::take<uint32_t>(in, at); d = image::take<uint32_t>(in, at);
     frames = image::take<uint32_t>(in, at); channels = image::take<uint32_t>(in, at);
-    if (channels == 0 || channels > 255 || uint64_t(w) * h * d * channels * frames > (1ull << 36)) throw std::runtime_error("IGDK: bad header");
+    if (channels == 0 || channels > 255) throw std::runtime_error("IGDK: bad header");
+    image::check_dims({w, h, d, channels}, frames, in.size(), "IGDK");
     const size_t n = size_t(w) * h * d, fb = n * channels;
     std::vector<uint8_t> raw(fb * frames);
     std::vector<std::vector<uint8_t>> prev(channels), cur(channels, std::vector<uint8_t>(n));

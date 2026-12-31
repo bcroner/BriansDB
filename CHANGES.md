@@ -1,5 +1,48 @@
 # BriansDB / IGDC fixes (archive format version 2)
 
+## SQL database in the .bdb file
+
+* `igdc sql <file.bdb>` and `briansdb::Database` (`include/database.hpp`): SQL
+  tables saved in the same file as the media records. The earlier SQL engine kept
+  its tables in memory only. Language and limits: `docs/SQL.md`.
+* Engine (`sql_parser.hpp`, `sql_engine.hpp`): UPDATE, DELETE, DROP, ALTER, NULL,
+  keys, defaults, transactions, joins, grouping, subqueries, ORDER BY, CSV, and
+  a real parser. The old one split text at the first operator it found, so
+  `WHERE title = 'a<=b'` was misread, and it had no AND or OR.
+* Indexes (`sql_table.hpp`): ordered, unique, and a packed R-tree for BBOX columns.
+* Storage: columns in chunks of 65,536 rows, split into byte planes and compressed
+  with IGDC; `Table::from_columnar_igdc` reads back what
+  `compress_columnar_igdc` writes (nothing could read it before).
+* Journal: every finished statement is on the disk before `execute` returns.
+* Media in SQL: the `media` table, `SIMILAR(id, n)`, IMPORT, EXPORT, DROP MEDIA.
+
+## .bdb container
+
+* Sections after the media records, and a CRC-32 of the whole file. Earlier files
+  load; earlier programs read the media records of new files.
+* `save_db` writes beside the old file and replaces it in one step. Before, a
+  crash or a full disk during a save destroyed the database, and write errors
+  went unreported.
+* `load_db` leaves the database in memory alone when the file is bad.
+* Records of 4 GiB and more no longer have their size cut to 32 bits.
+
+## Bugs fixed
+
+* **Damaged archives could crash the program** (reads outside the buffers, found
+  by feeding changed archives to an AddressSanitizer build): text modes 3, 5
+  and 6 with a bad BWT index or length, swap and fix-up lists with false counts,
+  bit tables, the old GOP video format, and volume headers whose size overflowed. All
+  now raise an error. The formats are unchanged.
+* **The continuous-integration file was not valid YAML**, so
+  every recent run failed before it began. It now also runs on every branch.
+* **The SQL test checked nothing**: it used `assert`, which a Release build
+  removes, and was not registered with ctest.
+* An unknown option or command is an error; an unknown option used to compress in
+  generic mode without saying so.
+
+Tests: `test_sql_engine`, `database_test` (the journal cut and changed at every
+byte), and `sql_vs_sqlite` (random statements compared with SQLite).
+
 ## Whole-input text mode; enwik9 as one block
 
 * `include/text_cm_whole.hpp`, `igdc c ... --text-whole` (stream type 9): the

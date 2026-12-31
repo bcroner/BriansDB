@@ -6,6 +6,7 @@
 #include <cstring>
 #include <numeric>
 #include <span>
+#include <stdexcept>
 #include <string_view>
 #include <vector>
 
@@ -147,7 +148,7 @@ inline std::vector<uint8_t> forward_bwt_mtf(std::span<const uint8_t> in, size_t 
 // Inverse Move-To-Front (MTF) + Inverse Block-Wise BWT (LF-Mapping)
 inline std::vector<uint8_t> inverse_bwt_mtf(std::span<const uint8_t> in, size_t expected_total, size_t block = kBwtBlockSize) {
     std::vector<uint8_t> out;
-    out.reserve(expected_total);
+    out.reserve(std::min(expected_total, in.size()));
 
     std::array<uint8_t, 256> mtf_table{};
     std::iota(mtf_table.begin(), mtf_table.end(), 0);
@@ -160,6 +161,7 @@ inline std::vector<uint8_t> inverse_bwt_mtf(std::span<const uint8_t> in, size_t 
         }
 
         const size_t n = std::min(block, expected_total - out.size());
+        if (n > in.size() - cursor || primary_idx >= n) throw std::runtime_error("Invalid IGDC text archive: BWT block");
         std::vector<uint8_t> bwt_col(n);
         std::array<uint32_t, 256> counts{};
 
@@ -243,6 +245,7 @@ inline std::vector<uint8_t> inverse_enwik_transform(std::span<const uint8_t> inp
         n |= (static_cast<uint64_t>(input[8 + b]) << (b * 8));
     }
     if (n == 0) return {};
+    if (n > (input.size() - 16) / 8 * 8) throw std::runtime_error("Invalid IGDC text archive: size");
 
     const size_t plane_bytes = static_cast<size_t>((n + 7) / 8);
     const uint8_t* planes = input.data() + 16;
@@ -298,6 +301,7 @@ inline std::vector<uint8_t> inverse_text_transform(std::span<const uint8_t> inpu
     }
     for (int b = 0; b < 4; ++b) block |= uint64_t(input[16 + size_t(b)]) << (b * 8);
     if (n == 0 || block == 0) return {};
+    if (n > (input.size() - 20) / 8 * 8) throw std::runtime_error("Invalid IGDC text archive: size");
     const size_t plane_bytes = size_t((n + 7) / 8);
     const uint8_t* planes = input.data() + 20;
     std::vector<uint8_t> bwt_mtf(size_t(n), 0);

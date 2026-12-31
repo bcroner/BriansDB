@@ -29,8 +29,10 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 #include "residual_cm.hpp"
@@ -197,6 +199,19 @@ inline std::vector<uint8_t> unpredict_blend(const std::vector<uint8_t>& r, uint3
             b.update(x, y, p, ch[i]);
         }
     return ch;
+}
+
+// Rejects headers whose sample count overflows or exceeds 2^36, or that claim
+// more frames than the stream has bytes (every coded frame takes at least one).
+inline void check_dims(std::initializer_list<uint32_t> dims, uint32_t frames, size_t stream_bytes, const char* what) {
+    uint64_t n = 1;
+    bool ok = frames <= stream_bytes;
+    for (uint32_t d : dims) {
+        if (d == 0) { ok = ok && frames == 0; break; }
+        if (n > (1ull << 36) / d) { ok = false; break; }
+        n *= d;
+    }
+    if (!ok || (frames && n > (1ull << 36) / frames)) throw std::runtime_error(std::string(what) + ": bad header");
 }
 
 template <typename T>

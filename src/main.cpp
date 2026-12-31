@@ -25,6 +25,8 @@ void write_file(const std::string& path, std::span<const uint8_t> data) {
     std::ofstream file(path, std::ios::binary);
     if (!file) throw std::runtime_error("Failed to write file: " + path);
     file.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+    file.close();
+    if (!file) throw std::runtime_error("Failed to write file: " + path);
 }
 
 igdc::StreamType parse_stream_type(std::string_view flag) {
@@ -37,7 +39,7 @@ igdc::StreamType parse_stream_type(std::string_view flag) {
     if (flag == "--text-whole") return igdc::StreamType::TextCMWhole;
     if (flag == "--image-max") return igdc::StreamType::ImageMax;
     if (flag == "--image-live") return igdc::StreamType::ImageLive;
-    return igdc::StreamType::GenericBinary;
+    throw std::runtime_error("Unknown option: " + std::string(flag));
 }
 
 const char* stream_type_name(igdc::StreamType type) {
@@ -193,7 +195,12 @@ int main(int argc, char* argv[]) {
     }
 
     if (argc >= 2 && std::string_view(argv[1]) == "demo-media") {
-        return run_media_demo();
+        try {
+            return run_media_demo();
+        } catch (const std::exception& ex) {
+            std::cerr << "Error: " << ex.what() << "\n";
+            return 1;
+        }
     }
     if (argc < 3) {
         std::cout << "IGDC - I'm Going To Disneyland Compression (BriansDB)\n"
@@ -205,6 +212,7 @@ int main(int argc, char* argv[]) {
                   << "  igdc vd <in> <out.yuv>\n"
                   << "  igdc sc <in.raw> <out> <width> <height> <depth> <frames> <channels> [--max|--live]   3D/4D volume\n"
                   << "  igdc sd <in> <out.raw>\n"
+                  << briansdb::sql::sql_usage()
                   << "  igdc demo-media\n";
         return 1;
     }
@@ -248,6 +256,8 @@ int main(int argc, char* argv[]) {
                       << "Decompress:   " << decomp_ms << " ms\n"
                       << "Verification: " << (lossless ? "PASS (100% Lossless)" : "FAIL (Mismatch!)") << "\n";
             if (!lossless) return 2;
+        } else {
+            throw std::runtime_error("Unknown command: " + mode + " (run igdc without arguments for help)");
         }
     } catch (const std::exception& ex) {
         std::cerr << "Error: " << ex.what() << "\n";

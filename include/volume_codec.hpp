@@ -148,7 +148,8 @@ inline std::vector<uint8_t> decode(std::span<const uint8_t> in, uint32_t& w, uin
     size_t cur_at = 4;
     w = image::take<uint32_t>(in, cur_at); h = image::take<uint32_t>(in, cur_at); d = image::take<uint32_t>(in, cur_at);
     frames = image::take<uint32_t>(in, cur_at); channels = image::take<uint32_t>(in, cur_at);
-    if (channels == 0 || channels > 255 || uint64_t(w) * h * d * channels * frames > (1ull << 36)) throw std::runtime_error("IGDS: bad header");
+    if (channels == 0 || channels > 255) throw std::runtime_error("IGDS: bad header");
+    image::check_dims({w, h, d, channels}, frames, in.size(), "IGDS");
     const Geo g{w, h, d, size_t(w) * h, size_t(w) * h * d};
     const size_t fb = g.n * channels;
     std::vector<uint8_t> raw(fb * frames);
