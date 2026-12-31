@@ -16,6 +16,7 @@
 // Two predictions (a small and a large context) are mixed in the logistic
 // domain by an online-trained mixer, and the decoder repeats every step, so
 // the coding is exact.
+#include <bit>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -67,7 +68,7 @@ class Model {
 public:
     // the large table grows with the input: 2^10 .. 2^20 entries
     Model(uint32_t row, bool use_side, uint64_t L)
-        : row_(row), side_(use_side), lbits_(L <= 1024 ? 10 : std::min<uint32_t>(20, 64 - __builtin_clzll(L - 1))),
+        : row_(row), side_(use_side), lbits_(L <= 1024 ? 10 : std::min<uint32_t>(20, uint32_t(std::bit_width(L - 1)))),
           small_(1u << 14), large_(1u << lbits_) {}
 
     // ctx bits come from already-coded bits of the vector `b`
